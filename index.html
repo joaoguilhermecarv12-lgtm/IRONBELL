@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data: blob: https://*.scdn.co https://*.spotifycdn.com; connect-src 'self' https://open.spotify.com https://accounts.spotify.com https://api.spotify.com https://*.supabase.co; frame-src https://open.spotify.com; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'; worker-src 'self'">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Bunker</title>
+<meta name="theme-color" content="#090A0D">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <h1>Bunker</h1>
+    <span id="sync-badge" class="badge" title="Dados salvos neste aparelho"><i></i>Offline Ready<b id="pending" class="num"></b></span>
+  </header>
+
+  <main>
+    <!-- TREINO -->
+    <section id="tab-treino" class="tab" aria-label="Treino">
+      <div class="seg" data-group="treino" role="group" aria-label="Treino">
+        <button type="button" data-sub="sessao" aria-pressed="true">Sessão</button>
+        <button type="button" data-sub="historico" aria-pressed="false">Histórico</button>
+      </div>
+
+      <div id="sub-sessao" data-group="treino">
+        <div class="card">
+          <div class="row">
+            <select id="ex-select" class="field" aria-label="Exercício"></select>
+            <button id="ex-add" class="btn btn-primary" type="button">Adicionar</button>
+          </div>
+          <div class="row">
+            <input id="ex-new" class="field" type="text" maxlength="40" placeholder="Novo exercício" autocomplete="off" aria-label="Nome do novo exercício">
+            <button id="ex-create" class="btn" type="button">Criar</button>
+          </div>
+        </div>
+
+        <div id="rest" class="timer-card compact rest-bar" data-phase="idle" data-alert="false">
+          <div class="rest-info">
+            <span class="muted">Descanso</span>
+            <span id="rest-time" class="time">00:00</span>
+          </div>
+          <div class="rest-btns">
+            <button class="btn" type="button" data-rest="60">60s</button>
+            <button class="btn" type="button" data-rest="90">90s</button>
+            <button class="btn" type="button" data-rest="120">120s</button>
+            <button id="rest-stop" class="btn" type="button" aria-label="Parar descanso" disabled>Parar</button>
+          </div>
+        </div>
+
+        <div id="workout-list"></div>
+
+        <div class="card summary">
+          <div class="vol"><span class="muted">Volume total</span><output id="volume" class="num">0 kg</output></div>
+          <div class="row">
+            <button id="w-discard" class="btn" type="button">Descartar</button>
+            <button id="w-save" class="btn btn-primary" type="button" disabled>Salvar treino</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="sub-historico" data-group="treino" hidden>
+        <div id="hist-list"></div>
+      </div>
+    </section>
+
+    <!-- ROUNDS -->
+    <section id="tab-rounds" class="tab" aria-label="Rounds" hidden>
+      <fieldset id="r-config" class="card cfg">
+        <div id="presets" class="presets"></div>
+        <div class="custom">
+          <label>Rounds<input id="c-rounds" class="field num" type="number" inputmode="numeric" min="1" max="99" value="3"></label>
+          <label>Ação (s)<input id="c-work" class="field num" type="number" inputmode="numeric" min="5" max="3600" value="120"></label>
+          <label>Descanso (s)<input id="c-rest" class="field num" type="number" inputmode="numeric" min="0" max="3600" value="60"></label>
+        </div>
+        <button id="c-apply" class="btn" type="button">Usar personalizado</button>
+        <p id="r-summary" class="muted"></p>
+      </fieldset>
+
+      <div id="r-card" class="timer-card big" data-phase="idle" data-alert="false">
+        <p id="r-label" class="phase">Pronto</p>
+        <p id="r-time" class="time">02:00</p>
+        <div class="bar"><i id="r-bar"></i></div>
+        <p id="r-round" class="muted"></p>
+      </div>
+      <div class="row ctl">
+        <button id="r-stop" class="btn" type="button" disabled>Parar</button>
+        <button id="r-main" class="btn btn-primary" type="button">Iniciar</button>
+      </div>
+    </section>
+
+    <!-- RANKING -->
+    <section id="tab-ranking" class="tab" aria-label="Ranking" hidden>
+      <div id="rk-gate" class="card gate" hidden>
+        <p>Ranking e amigos precisam de uma conta. Treino e Rounds continuam funcionando sem ela.</p>
+        <button id="rk-login" class="btn btn-primary" type="button">Entrar</button>
+      </div>
+      <div id="rk-body">
+        <div class="seg" data-group="ranking" role="group" aria-label="Ranking">
+          <button type="button" data-sub="rank" aria-pressed="true">Ranking</button>
+          <button type="button" data-sub="amigos" aria-pressed="false">Amigos</button>
+        </div>
+
+        <div id="sub-rank" data-group="ranking">
+          <div class="row">
+            <select id="rk-ex" class="field" aria-label="Exercício do ranking"></select>
+            <button id="rk-info" class="btn btn-icon" type="button" aria-label="Como a pontuação funciona"></button>
+          </div>
+          <div class="seg" id="rk-mode" role="group" aria-label="Critério">
+            <button type="button" data-mode="points" aria-pressed="true">Pontos Bunker</button>
+            <button type="button" data-mode="rm" aria-pressed="false">1RM estimado (kg)</button>
+          </div>
+          <div id="rk-list"></div>
+        </div>
+
+        <div id="sub-amigos" data-group="ranking" hidden>
+          <form id="fr-search" class="card" autocomplete="off">
+            <div class="row">
+              <input id="fr-tag" class="field" type="text" maxlength="17" placeholder="nome#1234" aria-label="Tag do amigo" autocapitalize="none" spellcheck="false">
+              <button class="btn btn-primary" type="submit">Buscar</button>
+            </div>
+            <div id="fr-result"></div>
+          </form>
+          <div id="fr-lists"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- PERFIL -->
+    <section id="tab-perfil" class="tab" aria-label="Perfil" hidden>
+      <div id="perfil-root"></div>
+    </section>
+  </main>
+</div>
+
+<nav class="nav" aria-label="Navegação principal">
+  <div class="nav-in" role="tablist">
+    <button type="button" role="tab" data-tab="treino" aria-selected="true">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8v8M3 10v4M18 8v8M21 10v4M6 12h12"/></svg>
+      <span>Treino</span>
+    </button>
+    <button type="button" role="tab" data-tab="rounds" aria-selected="false">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16zM12 9v4l2 2M10 2h4"/></svg>
+      <span>Rounds</span>
+    </button>
+    <button type="button" role="tab" data-tab="ranking" aria-selected="false">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 20V11M12 20V4M19 20v-7"/></svg>
+      <span>Ranking</span>
+    </button>
+    <button type="button" role="tab" data-tab="perfil" aria-selected="false">
+      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0"/></svg>
+      <span>Perfil</span>
+    </button>
+  </div>
+</nav>
+
+<!-- Conta -->
+<dialog id="auth-dlg" aria-labelledby="auth-title">
+  <div class="dlg-body">
+    <div class="dlg-head"><h2 id="auth-title">Entrar no Bunker</h2><button class="btn-ghost" type="button" data-close aria-label="Fechar">Fechar</button></div>
+    <p class="muted">Ranking, amigos e sincronização precisam de conta. Treino e Rounds funcionam sem ela.</p>
+    <button id="au-google" class="btn g-btn" type="button"><span id="au-g-icon"></span>Continuar com Google</button>
+    <p class="or muted">ou</p>
+    <form id="auth-form" autocomplete="on" novalidate>
+      <label class="lbl">E-mail<input id="au-email" class="field" type="email" name="email" autocomplete="email" maxlength="254" required></label>
+      <label class="lbl">Senha<input id="au-pass" class="field" type="password" name="password" autocomplete="current-password" minlength="8" maxlength="128" required></label>
+      <div class="hp" aria-hidden="true"><label>Site<input id="au-hp" type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
+      <p id="auth-err" class="err" role="alert"></p>
+      <button id="au-submit" class="btn btn-primary wide" type="submit">Entrar</button>
+      <button id="au-toggle" class="btn-ghost wide" type="button">Criar conta</button>
+    </form>
+  </div>
+</dialog>
+
+<!-- Regras do ranking -->
+<dialog id="rules-dlg" aria-labelledby="rules-title">
+  <div class="dlg-body">
+    <div class="dlg-head"><h2 id="rules-title">Como a pontuação funciona</h2><button class="btn-ghost" type="button" data-close aria-label="Fechar">Fechar</button></div>
+    <p><b>1RM estimado</b> é a carga máxima para 1 repetição, calculada pela fórmula de Epley:</p>
+    <p class="formula num">carga × (1 + reps ÷ 30)</p>
+    <p>Pontos Bunker somam quatro partes, por exercício:</p>
+    <ul class="rules">
+      <li><b class="num">melhor 1RM × 10</b> arredondado. A sua melhor série pesa mais.</li>
+      <li><b class="num">+50</b> por cada novo recorde de carga, ou seja, quando a maior carga de um treino supera todas as anteriores.</li>
+      <li><b class="num">+20</b> por cada novo recorde de repetições, quando o maior número de reps de um treino supera todos os anteriores.</li>
+      <li><b class="num">15%</b> da soma dos 1RM estimados das suas 3 melhores séries, arredondado.</li>
+    </ul>
+    <p class="muted">Recordes só contam a partir do segundo treino com o exercício. O primeiro registro serve de base.</p>
+  </div>
+</dialog>
+
+<!-- Perfil público de amigo -->
+<dialog id="friend-dlg" aria-label="Perfil do amigo">
+  <div class="dlg-body">
+    <div class="dlg-head"><span class="muted">Perfil público</span><button class="btn-ghost" type="button" data-close aria-label="Fechar">Fechar</button></div>
+    <div id="friend-root"></div>
+  </div>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+
+<script src="ui.js"></script>
+<script src="db.js"></script>
+<script src="timer.js"></script>
+<script src="ranking-engine.js"></script>
+<script src="sync.js"></script>
+<script src="api.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

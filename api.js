@@ -10,7 +10,7 @@ const BunkerAPI = (() => {
   const BASE = 'https://tymlptebtyxvesxzmwvc.supabase.co';
   const KEY = 'sb_publishable__Gt-pkfnCV1G42lf_SHMDA_iqwICYaZ';
   const SPOTIFY = Object.freeze({
-    clientId: '',
+    clientId: '29981fbeea8c40f986312a478de1fd69',
     scopes: 'user-top-read',
     authUrl: 'https://accounts.spotify.com/authorize',
     tokenUrl: 'https://accounts.spotify.com/api/token'
@@ -252,16 +252,22 @@ const BunkerAPI = (() => {
       playlist: cleanPlaylist(p.playlist), top_tracks: cleanTracks(p.top_tracks, color)
     };
   }
-  // sessions no formato de BunkerRank.statsFromSessions: lifts[exercício] = [ [ {kg,reps}, … ], … ] em ordem cronológica.
+  // Séries válidas dentro dos limites fisiológicos (mesmos de BunkerRank).
+  function cleanSets(list) {
+    if (!Array.isArray(list)) return [];
+    return list.slice(0, 50).filter((s) => s && typeof s === 'object').map((s) => ({ kg: Number(s.kg), reps: Number(s.reps) }))
+      .filter((s) => isFinite(s.kg) && isFinite(s.reps) && s.kg > 0 && s.kg <= 1000 && s.reps > 0 && s.reps <= 100);
+  }
+  const validIso = (d) => { const t = new Date(d); return typeof d === 'string' && !isNaN(t) ? t.toISOString() : null; };
+  // lifts[exercício] = [ [ {kg,reps}, … ], … ] em ordem cronológica, formato de BunkerRank.statsFromSessions.
   function buildLifts(rows) {
     const lifts = Object.create(null);
     rows.forEach((r) => {
       const exs = r && r.payload && Array.isArray(r.payload.exercises) ? r.payload.exercises.slice(0, 50) : [];
       exs.forEach((e) => {
         const name = str(e && e.name, 40);
-        if (!name || name === '__proto__' || !Array.isArray(e.sets)) return;
-        const sets = e.sets.slice(0, 50).filter((s) => s && typeof s === 'object').map((s) => ({ kg: Number(s.kg), reps: Number(s.reps) }))
-          .filter((s) => isFinite(s.kg) && isFinite(s.reps) && s.kg > 0 && s.kg <= 1000 && s.reps > 0 && s.reps <= 100);
+        if (!name || name === '__proto__') return;
+        const sets = cleanSets(e.sets);
         if (sets.length) (lifts[name] = lifts[name] || []).push(sets);
       });
     });
@@ -332,7 +338,9 @@ const BunkerAPI = (() => {
       const p = cleanProfile(profiles.get(id));
       if (!p) return;
       p.avatar = avatars[i];
-      p.lifts = buildLifts(workouts.filter((w) => typeof w.user_id === 'string' && w.user_id.toLowerCase() === id));
+      const mine = workouts.filter((w) => typeof w.user_id === 'string' && w.user_id.toLowerCase() === id);
+      p.lifts = buildLifts(mine);
+      p.dates = mine.map((w) => validIso(w.date)).filter(Boolean);
       out.push(p);
     });
     return out;
@@ -401,9 +409,34 @@ const BunkerAPI = (() => {
     return buildPublic([...new Set(rel.friends)]);
   }
 
+  // Últimos treinos concluídos pelos amigos aceitos (RLS garante que só amigos são retornados).
+  async function friendFeed() {
+    if (needAuth()) return [];
+    const rel = await relations();
+    if (!rel || !rel.friends.length) return [];
+    const ids = [...new Set(rel.friends)].filter(isUuid);
+    const r = await rest('GET', 'bunker_workouts', { select: 'user_id,date,payload', user_id: 'in.(' + ids.join(',') + ')', order: 'date.desc', limit: '30' });
+    if (!r.ok || !Array.isArray(r.data)) return [];
+    const profiles = await profilesByIds(ids);
+    const avatars = new Map(await Promise.all(ids.map(async (id) => [id, await fetchAvatar(id)])));
+    return r.data.map((w) => {
+      const id = typeof w.user_id === 'string' ? w.user_id.toLowerCase() : '';
+      const p = cleanProfile(profiles.get(id)), date = validIso(w.date);
+      if (!p || !date) return null;
+      const exercises = (w.payload && Array.isArray(w.payload.exercises) ? w.payload.exercises : []).slice(0, 12).map((e) => {
+        const sets = cleanSets(e && e.sets), name = str(e && e.name, 40);
+        if (!name || name === '__proto__' || !sets.length) return null;
+        const best = sets.reduce((a, s) => (s.kg > a.kg || (s.kg === a.kg && s.reps > a.reps) ? s : a));
+        return { name, sets: sets.length, best, volume: sets.reduce((a, s) => a + s.kg * s.reps, 0) };
+      }).filter(Boolean);
+      if (!exercises.length) return null;
+      return { tag: p.tag, name: p.name, color: p.color, avatar: avatars.get(id) || null, date, exercises, volume: Math.round(exercises.reduce((a, e) => a + e.volume, 0)) };
+    }).filter(Boolean);
+  }
+
   return Object.freeze({
     init, getSession, signInEmail, signInGoogle, signOut,
     parseSpotifyUrl, fetchOEmbed, spotifyConnect, spotifyCallback, spotifyTopTracks,
-    listSocial, searchUser, sendRequest, respond, removeFriend, getPublicProfile, friendProfiles, getSyncToken
+    listSocial, searchUser, sendRequest, respond, removeFriend, getPublicProfile, friendProfiles, friendFeed, getSyncToken
   });
 })();

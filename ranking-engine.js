@@ -1,16 +1,18 @@
-// Motor de ranking: 1RM estimado (Epley) e Pontos Bunker. Funções puras, sem estado.
+// Motor de ranking: 1RM estimado (Epley), Pontos Bunker e sequência semanal. Funções puras.
 const BunkerRank = (() => {
   'use strict';
+  // Limites fisiológicos: séries fora deles são ignoradas em qualquer cálculo.
+  const MAX_KG = 1000, MAX_REPS = 100, STREAK_MIN = 2;
+  const valid = (s) => s && isFinite(s.kg) && isFinite(s.reps) && s.kg > 0 && s.kg <= MAX_KG && s.reps > 0 && s.reps <= MAX_REPS;
   const est1RM = (kg, reps) => kg * (1 + reps / 30);
 
-  // sessions: array cronológico; cada sessão é um array de {kg, reps}.
   function statsFromSessions(sessions) {
     let maxKg = 0, maxReps = 0, loadPR = 0, repPR = 0, started = false, best = null, n = 0;
     const all = [];
     sessions.forEach((sets) => {
       let sKg = 0, sReps = 0;
       sets.forEach((s) => {
-        if (!(s.kg > 0) || !(s.reps > 0)) return;
+        if (!valid(s)) return;
         const e = est1RM(s.kg, s.reps);
         all.push(e);
         if (!best || e > best.e) best = { e, kg: s.kg, reps: s.reps };
@@ -32,11 +34,21 @@ const BunkerRank = (() => {
     });
   }
 
+  const byDate = (workouts) => workouts.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
   function sessionsFor(workouts, name) {
-    return workouts.slice().sort((a, b) => (a.date < b.date ? -1 : 1)).map((w) => {
+    return byDate(workouts).map((w) => {
       const ex = (w.exercises || []).find((e) => e.name === name);
-      return ex ? ex.sets.map((s) => ({ kg: s.kg, reps: s.reps })) : [];
+      return ex ? ex.sets.map((s) => ({ kg: s.kg, reps: s.reps })).filter(valid) : [];
     }).filter((s) => s.length);
+  }
+  // Série temporal por treino para os gráficos: 1RM estimado máximo e volume.
+  function series(workouts, name) {
+    return byDate(workouts).map((w) => {
+      const ex = (w.exercises || []).find((e) => e.name === name);
+      const sets = ex ? ex.sets.filter(valid) : [];
+      if (!sets.length) return null;
+      return { date: w.date, e1rm: Math.round(Math.max(...sets.map((s) => est1RM(s.kg, s.reps))) * 10) / 10, volume: Math.round(sets.reduce((a, s) => a + s.kg * s.reps, 0)) };
+    }).filter(Boolean);
   }
   const exerciseNames = (workouts) => [...new Set(workouts.flatMap((w) => (w.exercises || []).map((e) => e.name)))];
   function statsMap(workouts) {
@@ -44,11 +56,30 @@ const BunkerRank = (() => {
     exerciseNames(workouts).forEach((n) => { const s = statsFromSessions(sessionsFor(workouts, n)); if (s) out[n] = s; });
     return out;
   }
-  // entries: [{ stats, ... }]. mode: 'points' | 'rm'
   function rank(entries, mode) {
     const key = mode === 'rm' ? 'best1RM' : 'points';
     const alt = mode === 'rm' ? 'points' : 'best1RM';
     return entries.filter((e) => e.stats).sort((a, b) => b.stats[key] - a.stats[key] || b.stats[alt] - a.stats[alt]);
   }
-  return Object.freeze({ est1RM, statsFromSessions, sessionsFor, exerciseNames, statsMap, rank });
+
+  // Sequência semanal: semanas consecutivas (segunda a domingo, horário local) com ao menos STREAK_MIN treinos.
+  // A semana atual só entra na conta quando a meta já foi atingida; não quebra a sequência antes de acabar.
+  function weekStart(d) {
+    const x = new Date(d); x.setHours(0, 0, 0, 0);
+    x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
+    return x.getTime();
+  }
+  const prevWeek = (k) => { const x = new Date(k); x.setDate(x.getDate() - 7); return x.getTime(); };
+  function streakInfo(dates, now) {
+    const counts = new Map();
+    dates.forEach((d) => { const t = new Date(d); if (!isNaN(t)) { const k = weekStart(t); counts.set(k, (counts.get(k) || 0) + 1); } });
+    let k = weekStart(now || Date.now()), streak = 0;
+    const thisWeek = counts.get(k) || 0;
+    if (thisWeek >= STREAK_MIN) streak++;
+    k = prevWeek(k);
+    while ((counts.get(k) || 0) >= STREAK_MIN) { streak++; k = prevWeek(k); }
+    return Object.freeze({ streak, thisWeek });
+  }
+
+  return Object.freeze({ MAX_KG, MAX_REPS, STREAK_MIN, est1RM, statsFromSessions, sessionsFor, series, exerciseNames, statsMap, rank, streakInfo });
 })();

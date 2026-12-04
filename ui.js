@@ -35,7 +35,9 @@ const BunkerUI = (() => {
     info: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 11v5', 'M12 8h.01'],
     lock: ['M6 11h12v9H6z', 'M8 11V8a4 4 0 0 1 8 0v3'],
     search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'M20 20l-4-4'],
-    logout: ['M10 4H5v16h5', 'M15 8l4 4-4 4', 'M19 12H9']
+    logout: ['M10 4H5v16h5', 'M15 8l4 4-4 4', 'M19 12H9'],
+    chevron: ['M6 15l6-6 6 6'],
+    wand: ['M4 20L15 9', 'M15 9l2-4 2 4 4 2-4 2-2 4-2-4z']
   };
   function icon(name, size) {
     const s = svgEl('svg', { viewBox: '0 0 24 24', width: size || 20, height: size || 20, fill: 'none', stroke: 'currentColor', 'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
@@ -88,6 +90,35 @@ const BunkerUI = (() => {
     return i;
   }
 
+
+  // Gráficos SVG puros. pts: [{label, value}]. kind: 'line' | 'bar'.
+  function chart(kind, pts, label) {
+    const W = 320, H = 150, L = 38, R = 8, T = 10, B = 22;
+    const s = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'chart', role: 'img', 'aria-label': label });
+    const txt = (x, y, t, anchor) => { const n = svgEl('text', { x, y, 'text-anchor': anchor, class: 'c-lbl' }); n.textContent = t; return n; };
+    if (!pts.length) { s.append(txt(W / 2, H / 2, 'Sem dados ainda', 'middle')); return s; }
+    const vals = pts.map((p) => p.value);
+    let lo = kind === 'bar' ? 0 : Math.min(...vals), hi = Math.max(...vals);
+    if (kind !== 'bar') { const pad = (hi - lo) * 0.15 || hi * 0.1 || 1; lo = Math.max(0, lo - pad); hi += pad; }
+    if (hi === lo) hi = lo + 1;
+    const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
+    const span = W - L - R, n = pts.length;
+    const px = pts.map((p, i) => (kind === 'bar' ? L + ((i + 0.5) * span) / n : L + (n === 1 ? span / 2 : (i * span) / (n - 1))));
+    [lo, (lo + hi) / 2, hi].forEach((v) => {
+      s.append(svgEl('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'c-grid' }), txt(L - 5, y(v) + 3, String(Math.round(v)), 'end'));
+    });
+    if (kind === 'bar') {
+      const bw = Math.min(22, (span / n) * 0.6);
+      pts.forEach((p, i) => s.append(svgEl('rect', { x: px[i] - bw / 2, y: y(p.value), width: bw, height: Math.max(1, y(lo) - y(p.value)), class: 'c-bar' })));
+    } else {
+      s.append(svgEl('polyline', { points: pts.map((p, i) => px[i].toFixed(1) + ',' + y(p.value).toFixed(1)).join(' '), class: 'c-line' }));
+      pts.forEach((p, i) => s.append(svgEl('circle', { cx: px[i], cy: y(p.value), r: i === n - 1 ? 4 : 2.5, class: i === n - 1 ? 'c-dot last' : 'c-dot' })));
+    }
+    s.append(txt(px[0], H - 6, pts[0].label, n === 1 ? 'middle' : 'start'));
+    if (n > 1) s.append(txt(px[n - 1], H - 6, pts[n - 1].label, 'end'));
+    return s;
+  }
+
   let toastT;
   function toast(msg) {
     const t = document.getElementById('toast');
@@ -118,5 +149,5 @@ const BunkerUI = (() => {
   const shortDate = (iso) => new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
   const dateTime = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-  return Object.freeze({ el, icon, googleG, avatarSrc, coverSrc, img, toast, confirmTap, copyText, kg, shortDate, dateTime });
+  return Object.freeze({ el, icon, googleG, avatarSrc, coverSrc, img, chart, toast, confirmTap, copyText, kg, shortDate, dateTime });
 })();

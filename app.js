@@ -1,43 +1,46 @@
 (() => {
   'use strict';
-  const { el, icon, googleG, avatarSrc, coverSrc, img, toast, confirmTap, copyText, kg: kgFmt, shortDate, dateTime } = BunkerUI;
-  const DB = BunkerDB, API = BunkerAPI, Rank = BunkerRank, Sync = BunkerSync;
+  const { el, icon, googleG, avatarSrc, coverSrc, img, chart, toast, confirmTap, copyText, kg: kgFmt, shortDate, dateTime } = BunkerUI;
+  const DB = BunkerDB, API = BunkerAPI, Rank = BunkerRank, P = BunkerProgress, Sync = BunkerSync;
   const { Engine, roundPhases, fmt, Sound } = BunkerTimer;
   const $ = (s, r) => (r || document).querySelector(s);
 
   const FOCUS = ['Hipertrofia', 'Força', 'Boxe', 'Condicionamento'];
   const KINDS = { playlist: 'Playlist', track: 'Faixa', album: 'Álbum' };
 
-  let profile = null, workouts = [], session = null;
+  let profile = null, workouts = [], session = null, curTab = 'treino';
   let rkFriends = [], rkMode = 'points';
 
+  const store = {
+    get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignora */ } }
+  };
   const updateBadge = () => Sync.pending().then((n) => { $('#pending').textContent = n ? n + ' pend.' : ''; }).catch(() => {});
   Sync.onChange(updateBadge);
   const loadWorkouts = async () => { workouts = await DB.getAll('workouts'); };
+  const activeSub = (g) => { const b = document.querySelector('.seg[data-group="' + g + '"] button[aria-pressed="true"]'); return b ? b.dataset.sub : null; };
 
-  document.addEventListener('click', (e) => {
-    const b = e.target.closest('[data-close]');
-    if (b) b.closest('dialog').close();
-  });
+  document.addEventListener('click', (e) => { const b = e.target.closest('[data-close]'); if (b) b.closest('dialog').close(); });
 
   /* ================= Navegação ================= */
   function showTab(name) {
+    curTab = name;
     document.querySelectorAll('.nav button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
     document.querySelectorAll('.tab').forEach((s) => { s.hidden = s.id !== 'tab-' + name; });
     window.scrollTo(0, 0);
+    updateDock();
     if (name === 'perfil') renderProfile();
-    if (name === 'ranking') { renderRankingTab(); if (!session) openAuth(); }
+    if (name === 'social') { renderSocial(); if (!session) openAuth(); }
   }
   document.querySelectorAll('.nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
-
   document.querySelectorAll('.seg[data-group]').forEach((seg) => {
     seg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
       const g = seg.dataset.group;
       seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
       document.querySelectorAll('[data-group="' + g + '"]:not(.seg)').forEach((p) => { p.hidden = p.id !== 'sub-' + b.dataset.sub; });
-      if (b.dataset.sub === 'historico') renderHistory();
-      if (b.dataset.sub === 'rank') renderRankingTab();
-      if (b.dataset.sub === 'amigos') renderFriends();
+      updateDock();
+      if (g === 'treino') { if (b.dataset.sub === 'evolucao') renderEvolution(); if (b.dataset.sub === 'historico') renderHistory(); }
+      if (g === 'social') renderSocial();
     }));
   });
 
@@ -53,21 +56,15 @@
   function openAuth() { setAuthMode('login'); const d = $('#auth-dlg'); if (!d.open) d.showModal(); }
   $('#au-g-icon').append(googleG());
   $('#au-toggle').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'signup' : 'login'));
-  $('#rk-login').addEventListener('click', openAuth);
-
-  function setAuthBusy(on) {
-    authBusy = on;
-    ['#au-submit', '#au-google', '#au-toggle'].forEach((s) => { $(s).disabled = on; });
-  }
+  $('#sc-login').addEventListener('click', openAuth);
+  const setAuthBusy = (on) => { authBusy = on; ['#au-submit', '#au-google', '#au-toggle'].forEach((s) => { $(s).disabled = on; }); };
   const AUTH_MSG = { invalid: 'E-mail ou senha inválidos. A senha precisa de ao menos 8 caracteres.', locked: 'Muitas tentativas. Aguarde 30 segundos.', busy: 'Aguarde a resposta anterior.', confirm: 'Enviamos um link de confirmação ao seu e-mail. Confirme e depois entre.', network: 'Sem conexão com o servidor. Tente de novo.' };
   async function afterLogin(r) {
     session = API.getSession();
-    if (profile.display_name === 'Atleta' && !profile.tag_locked && r.suggestedName && r.suggestedName !== 'Atleta') {
-      await saveProfile({ display_name: r.suggestedName });
-    }
+    if (profile.display_name === 'Atleta' && !profile.tag_locked && r.suggestedName && r.suggestedName !== 'Atleta') await saveProfile({ display_name: r.suggestedName });
     $('#auth-dlg').close();
     toast('Conta conectada');
-    renderProfile(); renderRankingTab();
+    renderProfile(); if (curTab === 'social') renderSocial();
     Sync.pushAll();
   }
   async function doAuth(fn) {
@@ -76,8 +73,7 @@
     $('#auth-err').textContent = '';
     try {
       const r = await fn();
-      if (r.error) $('#auth-err').textContent = AUTH_MSG[r.error] || AUTH_MSG.invalid;
-      else await afterLogin(r);
+      if (r.error) $('#auth-err').textContent = AUTH_MSG[r.error] || AUTH_MSG.invalid; else await afterLogin(r);
     } catch (e) { $('#auth-err').textContent = 'Não foi possível entrar agora. Tente de novo.'; }
     finally { $('#au-pass').value = ''; setAuthBusy(false); }
   }
@@ -106,15 +102,13 @@
     await DB.put('profile', profile);
     updateBadge();
   }
-
   // Valida tipo/MIME real, tamanho, recorta 256×256 e reexporta (remove EXIF/GPS).
   async function processAvatar(file) {
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || !/\.(jpe?g|png|webp)$/i.test(file.name)) throw new Error('Formato não suportado. Use JPEG, PNG ou WebP.');
     if (file.size > 5 * 1024 * 1024) throw new Error('A imagem passa de 5 MB.');
     const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
     const is = (a, o) => a.every((b, i) => head[(o || 0) + i] === b);
-    const real = is([0xFF, 0xD8, 0xFF]) || is([0x89, 0x50, 0x4E, 0x47]) || (is([0x52, 0x49, 0x46, 0x46]) && is([0x57, 0x45, 0x42, 0x50], 8));
-    if (!real) throw new Error('O conteúdo do arquivo não é uma imagem válida.');
+    if (!(is([0xFF, 0xD8, 0xFF]) || is([0x89, 0x50, 0x4E, 0x47]) || (is([0x52, 0x49, 0x46, 0x46]) && is([0x57, 0x45, 0x42, 0x50], 8)))) throw new Error('O conteúdo do arquivo não é uma imagem válida.');
     let bmp;
     try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
     catch (e) { try { bmp = await createImageBitmap(file); } catch (e2) { throw new Error('Não foi possível ler a imagem.'); } }
@@ -122,7 +116,7 @@
     const S = 256, side = Math.min(bmp.width, bmp.height);
     const c = document.createElement('canvas'); c.width = c.height = S;
     const ctx = c.getContext('2d');
-    ctx.fillStyle = '#181B22'; ctx.fillRect(0, 0, S, S);
+    ctx.fillStyle = '#1a1e26'; ctx.fillRect(0, 0, S, S);
     ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, S, S);
     bmp.close && bmp.close();
     let blob = await new Promise((r) => c.toBlob(r, 'image/webp', 0.82));
@@ -131,42 +125,39 @@
     return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error('Falha ao processar a imagem.')); fr.readAsDataURL(blob); });
   }
 
-  /* ================= Perfil: blocos de UI ================= */
-  function myStats() { return Rank.statsMap(workouts); }
+  /* ================= Perfil: blocos ================= */
+  const myStats = () => Rank.statsMap(workouts);
   function metricsBlock() {
-    const n = workouts.length, vol = workouts.reduce((a, w) => a + (w.volume || 0), 0), cnt = {};
+    const vol = workouts.reduce((a, w) => a + (w.volume || 0), 0), cnt = {};
     workouts.forEach((w) => w.exercises.forEach((e) => { cnt[e.name] = (cnt[e.name] || 0) + 1; }));
     const fav = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
-    const m = (v, l, txt) => el('div', { class: 'metric' }, el('div', { class: 'v' + (txt ? ' txt' : ''), text: v }), el('div', { class: 'l', text: l }));
-    return el('div', { class: 'metrics' }, m(String(n), 'Treinos concluídos'), m(kgFmt(vol) + ' kg', 'Volume total'), m(fav ? fav[0] : 'Sem dados', 'Exercício favorito', true));
+    const st = Rank.streakInfo(workouts.map((w) => w.date));
+    const m = (v, l, txt) => el('div', { class: 'metric' }, el('div', { class: 'v' + (txt ? ' txt' : ''), text: v }), el('div', { class: 'l label', text: l }));
+    return el('div', { class: 'metrics' }, m(String(workouts.length), 'Treinos'), m(kgFmt(vol) + ' kg', 'Volume total'), m(st.streak + ' sem', 'Sequência'), m(fav ? fav[0] : 'Sem dados', 'Favorito', true));
   }
   function recordsBlock(statsByEx) {
     const top = Object.entries(statsByEx).sort((a, b) => b[1].best1RM - a[1].best1RM).slice(0, 5);
-    return el('div', { class: 'card' }, top.length
+    return el('div', { class: 'panel' }, top.length
       ? top.map(([n, s]) => el('div', { class: 'rec' }, el('span', { class: 'n', text: n }), el('span', { class: 'num', text: kgFmt(s.bestSet.kg) + ' kg × ' + s.bestSet.reps + '  |  1RM ' + kgFmt(s.best1RM) })))
       : el('p', { class: 'muted', text: 'Nenhum recorde ainda. Salve um treino para ver seus melhores levantamentos.' }));
   }
   const validPl = (pl) => pl && KINDS[pl.kind] && typeof pl.id === 'string' && /^[a-zA-Z0-9]{22}$/.test(pl.id);
 
   function spotifyBlock(p, editable) {
-    const box = el('div', { class: 'card' });
+    const box = el('div', { class: 'panel' });
     const pl = p.playlist;
     if (pl) {
-      const playable = validPl(pl);
-      const head = el('div', { class: 'sp-card' },
-        img(pl.cover || coverSrc(p.color || '#FF5A1F', 3), 'Capa de ' + (pl.title || 'playlist'), 'cover'),
-        el('div', { class: 'sp-meta' }, el('div', { class: 't', text: pl.title || KINDS[pl.kind] || 'Spotify' }), el('div', { class: 'muted', text: pl.sub || KINDS[pl.kind] || '' })));
-      box.append(head);
-      if (playable) {
-        const acts = el('div', { class: 'sp-acts' });
-        const frameHolder = el('div', {});
-        acts.append(
+      box.append(el('div', { class: 'sp-card' },
+        img(pl.cover || coverSrc(p.color || '#F97316', 3), 'Capa de ' + (pl.title || 'playlist'), 'cover'),
+        el('div', { class: 'sp-meta' }, el('div', { class: 't', text: pl.title || KINDS[pl.kind] || 'Spotify' }), el('div', { class: 'muted', text: pl.sub || KINDS[pl.kind] || '' }))));
+      if (validPl(pl)) {
+        const holder = el('div', {});
+        box.append(el('div', { class: 'sp-acts' },
           el('button', { class: 'btn', type: 'button', onclick: () => { const q = API.parseSpotifyUrl('https://open.spotify.com/' + pl.kind + '/' + pl.id); if (q) window.open(q.url, '_blank', 'noopener,noreferrer'); } }, icon('external', 18), 'Abrir'),
           el('button', { class: 'btn', type: 'button', onclick: () => {
-            if (frameHolder.firstChild) { frameHolder.replaceChildren(); return; }
-            frameHolder.append(el('iframe', { class: 'sp-frame', src: 'https://open.spotify.com/embed/' + pl.kind + '/' + pl.id, height: pl.kind === 'track' ? '152' : '352', allow: 'encrypted-media', sandbox: 'allow-scripts allow-same-origin allow-popups', title: 'Prévia do Spotify' }));
-          } }, icon('play', 18), 'Prévia'));
-        box.append(acts, frameHolder);
+            if (holder.firstChild) { holder.replaceChildren(); return; }
+            holder.append(el('iframe', { class: 'sp-frame', src: 'https://open.spotify.com/embed/' + pl.kind + '/' + pl.id, height: pl.kind === 'track' ? '152' : '352', allow: 'encrypted-media', sandbox: 'allow-scripts allow-same-origin allow-popups', title: 'Prévia do Spotify' }));
+          } }, icon('play', 18), 'Prévia')), holder);
       } else box.append(el('p', { class: 'muted', text: 'Dados de teste: sem link para abrir.' }));
     } else box.append(el('p', { class: 'muted', text: editable ? 'Nenhuma playlist vinculada. Cole um link abaixo.' : 'Nenhuma playlist vinculada.' }));
 
@@ -175,9 +166,9 @@
     if (tracks.length) {
       box.append(el('ol', { class: 'tracks' }, tracks.slice(0, 3).map((t, i) => el('li', { class: 'track' },
         el('span', { class: 'idx num', text: String(i + 1).padStart(2, '0') }),
-        img(t.cover || coverSrc(t.color || '#FF5A1F', i + 5), 'Capa de ' + t.name, 'cover'),
+        img(t.cover || coverSrc(t.color || '#F97316', i + 5), 'Capa de ' + t.name, 'cover'),
         el('div', { class: 'sp-meta' }, el('div', { class: 'nm', text: t.name }), el('div', { class: 'muted', text: t.artist }))))));
-      if (editable && profile.spotify && profile.spotify.simulated) box.append(el('p', { class: 'muted', text: 'Simulação local: faixas de teste até o backend real ser conectado.' }));
+      if (editable && profile.spotify && profile.spotify.simulated) box.append(el('p', { class: 'muted', text: 'Simulação local: faixas de teste.' }));
     } else box.append(el('p', { class: 'muted', text: editable ? 'Conecte sua conta para listar as faixas mais ouvidas nos treinos.' : 'Sem faixas para mostrar.' }));
 
     if (editable) {
@@ -224,8 +215,7 @@
       catch (e) { toast(e.message || 'Imagem inválida'); }
     });
     const avBtn = el('button', { class: 'avatar-btn', type: 'button', 'aria-label': 'Alterar foto de perfil', onclick: () => fileIn.click() },
-      img(profile.avatar || avatarSrc(profile.display_name, '#FF5A1F'), 'Foto de perfil', 'avatar'), el('span', { class: 'cam' }, icon('camera', 16)));
-
+      img(profile.avatar || avatarSrc(profile.display_name, '#F97316'), 'Foto de perfil', 'avatar'), el('span', { class: 'cam' }, icon('camera', 16)));
     const name = el('input', { class: 'field', type: 'text', maxlength: '24', value: profile.display_name, autocomplete: 'off', 'aria-label': 'Nome de exibição' });
     const tagRow = el('div', { class: 'tagrow' }, el('span', { class: 'num', text: profile.tag }),
       el('button', { class: 'btn-ghost', type: 'button', 'aria-label': 'Copiar tag', onclick: async () => toast((await copyText(profile.tag)) ? 'Tag copiada' : 'Não foi possível copiar') }, icon('copy', 18)));
@@ -243,23 +233,17 @@
       await saveProfile(patch);
       renderProfile(); toast('Perfil salvo');
     });
-
-    const account = el('div', { class: 'card' });
+    const account = el('div', { class: 'panel' });
     if (session) {
       const out = el('button', { class: 'btn wide', type: 'button' }, icon('logout', 18), 'Sair da conta');
-      out.addEventListener('click', async () => { await API.signOut(); session = null; renderProfile(); renderRankingTab(); toast('Você saiu da conta'); });
+      out.addEventListener('click', async () => { await API.signOut(); session = null; renderProfile(); if (curTab === 'social') renderSocial(); toast('Você saiu da conta'); });
       account.append(el('p', { class: 'muted', text: 'Conta ativa (' + (session.provider === 'google' ? 'Google' : 'e-mail') + '). Dados prontos para sincronizar.' }), out);
     } else {
-      account.append(el('p', { class: 'muted', text: 'Modo visitante. Entre para usar ranking, amigos e sincronização.' }), el('button', { class: 'btn btn-primary wide', type: 'button', text: 'Entrar', onclick: openAuth }));
+      account.append(el('p', { class: 'muted', text: 'Modo visitante. Entre para usar feed, ranking, amigos e sincronização.' }), el('button', { class: 'btn btn-primary wide', type: 'button', text: 'Entrar', onclick: openAuth }));
     }
-
-    root.replaceChildren(
-      fileIn,
-      el('div', { class: 'card' },
-        el('div', { class: 'pf-head' }, avBtn, el('div', { class: 'pf-id' }, name, tagRow)),
-        bio, cnt,
-        el('h2', { text: 'Foco principal' }), el('div', { class: 'chips' }, chips),
-        el('div', { class: 'row' }, save)),
+    root.replaceChildren(fileIn,
+      el('div', { class: 'panel' }, el('div', { class: 'pf-head' }, avBtn, el('div', { class: 'pf-id' }, name, tagRow)), bio, cnt,
+        el('p', { class: 'label', text: 'Foco principal' }), el('div', { class: 'chips' }, chips), el('div', { class: 'row' }, save)),
       metricsBlock(),
       el('h2', { text: 'Recordes' }), recordsBlock(myStats()),
       el('h2', { text: 'Áudio de treino (Spotify)' }), spotifyBlock(profile, true),
@@ -271,16 +255,37 @@
     if (!p) return toast('Perfil indisponível');
     const stats = {};
     Object.entries(p.lifts).forEach(([n, sessions]) => { const s = Rank.statsFromSessions(sessions); if (s) stats[n] = s; });
+    const st = Rank.streakInfo(p.dates || []);
     $('#friend-root').replaceChildren(
       el('div', { class: 'pf-friend' }, img(p.avatar || avatarSrc(p.name, p.color), 'Foto de ' + p.name, 'avatar-lg'),
-        el('div', {}, el('h3', { text: p.name }), el('div', { class: 'tagrow' }, el('span', { class: 'num', text: p.tag }), el('span', { class: 'muted', text: p.focus })))),
+        el('div', {}, el('h3', { text: p.name }), el('div', { class: 'tagrow' }, el('span', { class: 'num', text: p.tag }), el('span', { class: 'muted', text: p.focus })),
+          el('div', { class: 'muted num', text: 'Sequência: ' + st.streak + ' sem' }))),
       el('p', { class: 'bio', text: p.bio }),
       el('h2', { text: 'Recordes' }), recordsBlock(stats),
       el('h2', { text: 'Áudio de treino (Spotify)' }), spotifyBlock(p, false));
     const d = $('#friend-dlg'); if (!d.open) d.showModal();
   }
 
-  /* ================= Ranking ================= */
+  /* ================= Social: feed, ranking, amigos ================= */
+  async function renderSocial() {
+    $('#sc-gate').hidden = !!session; $('#sc-body').hidden = !session;
+    if (!session) return;
+    const sub = activeSub('social');
+    if (sub === 'feed') await renderFeed(); else if (sub === 'rank') await renderRankingTab(); else await renderFriends();
+  }
+
+  async function renderFeed() {
+    const box = $('#feed-list');
+    const items = await API.friendFeed();
+    if (!items.length) { box.replaceChildren(el('p', { class: 'empty', text: 'Nenhum treino de amigos por enquanto. Adicione amigos pela tag para acompanhar a atividade deles.' })); return; }
+    box.replaceChildren(...items.map((it) => el('button', { class: 'feed', type: 'button', 'aria-label': 'Abrir perfil de ' + it.name, onclick: () => openFriend(it.tag) },
+      el('div', { class: 'feed-head' }, img(it.avatar || avatarSrc(it.name, it.color), it.name, 'avatar-sm'),
+        el('div', {}, el('div', { class: 'n', text: it.name }), el('div', { class: 'd', text: dateTime(it.date) }))),
+      el('div', { class: 'sum', text: it.exercises.length + ' exercícios | ' + kgFmt(it.volume) + ' kg' }),
+      it.exercises.slice(0, 3).map((e) => el('div', { class: 'ln' }, el('span', { text: e.name }), el('span', { class: 'num', text: kgFmt(e.best.kg) + ' kg × ' + e.best.reps })))
+    )));
+  }
+
   $('#rk-info').append(icon('info', 20));
   $('#rk-info').addEventListener('click', () => $('#rules-dlg').showModal());
   document.querySelectorAll('#rk-mode button').forEach((b) => b.addEventListener('click', () => {
@@ -291,9 +296,7 @@
   $('#rk-ex').addEventListener('change', drawRanking);
 
   async function renderRankingTab() {
-    const gate = !session;
-    $('#rk-gate').hidden = !gate; $('#rk-body').hidden = gate;
-    if (gate) return;
+    if (!session) return;
     rkFriends = await API.friendProfiles();
     const names = new Set(Rank.exerciseNames(workouts));
     rkFriends.forEach((f) => Object.keys(f.lifts).forEach((n) => names.add(n)));
@@ -303,50 +306,60 @@
     if (list.includes(prev)) sel.value = prev;
     else { const mine = Rank.exerciseNames(workouts)[0]; if (mine && list.includes(mine)) sel.value = mine; }
     drawRanking();
-    if (!$('#sub-amigos').hidden) renderFriends();
+  }
+  function rkRow(e, i, val, sub) {
+    const inner = [el('span', { class: 'pos num', text: String(i + 1) }), img(e.avatar, e.name, 'avatar-sm'),
+      el('div', { class: 'who' }, el('div', { class: 'n', text: e.me ? e.name + ' (você)' : e.name }), el('div', { class: 's', text: sub })), val];
+    return e.me ? el('div', { class: 'rk me' }, inner) : el('button', { class: 'rk', type: 'button', 'aria-label': 'Abrir perfil de ' + e.name, onclick: () => openFriend(e.tag) }, inner);
   }
   function drawRanking() {
-    const ex = $('#rk-ex').value, box = $('#rk-list');
+    const box = $('#rk-list');
+    $('#rk-ex').hidden = rkMode === 'streak';
+    const meAvatar = profile.avatar || avatarSrc(profile.display_name, '#F97316');
+    if (rkMode === 'streak') {
+      const entries = [{ me: true, name: profile.display_name, tag: profile.tag, avatar: meAvatar, info: Rank.streakInfo(workouts.map((w) => w.date)) }]
+        .concat(rkFriends.map((f) => ({ me: false, name: f.name, tag: f.tag, avatar: f.avatar || avatarSrc(f.name, f.color), info: Rank.streakInfo(f.dates || []) })))
+        .sort((a, b) => b.info.streak - a.info.streak || b.info.thisWeek - a.info.thisWeek);
+      box.replaceChildren(...entries.map((e, i) => rkRow(e, i, el('div', { class: 'val2' }, String(e.info.streak), el('small', { text: ' sem' })),
+        'Esta semana: ' + e.info.thisWeek + ' de ' + Rank.STREAK_MIN + ' treinos')));
+      return;
+    }
+    const ex = $('#rk-ex').value;
     if (!ex) { box.replaceChildren(el('p', { class: 'empty', text: 'Sem exercícios para comparar. Salve um treino ou adicione amigos.' })); return; }
-    const entries = [{ me: true, name: profile.display_name, tag: profile.tag, avatar: profile.avatar || avatarSrc(profile.display_name, '#FF5A1F'), stats: Rank.statsFromSessions(Rank.sessionsFor(workouts, ex)) }];
-    rkFriends.forEach((f) => entries.push({ me: false, name: f.name, tag: f.tag, avatar: f.avatar || avatarSrc(f.name, f.color), stats: Rank.statsFromSessions(f.lifts[ex] || []) }));
+    const entries = [{ me: true, name: profile.display_name, tag: profile.tag, avatar: meAvatar, stats: Rank.statsFromSessions(Rank.sessionsFor(workouts, ex)) }]
+      .concat(rkFriends.map((f) => ({ me: false, name: f.name, tag: f.tag, avatar: f.avatar || avatarSrc(f.name, f.color), stats: Rank.statsFromSessions(f.lifts[ex] || []) })));
     const ranked = Rank.rank(entries, rkMode);
     if (!ranked.length) { box.replaceChildren(el('p', { class: 'empty', text: 'Ninguém tem registro neste exercício ainda.' })); return; }
     const rows = ranked.map((e, i) => {
       const s = e.stats;
       const val = rkMode === 'points' ? el('div', { class: 'val2', text: String(s.points) }) : el('div', { class: 'val2' }, kgFmt(s.best1RM), el('small', { text: ' kg' }));
-      const sub = 'Melhor série ' + kgFmt(s.bestSet.kg) + ' kg × ' + s.bestSet.reps + (rkMode === 'points' ? '  |  1RM ' + kgFmt(s.best1RM) : '  |  ' + s.points + ' pts');
-      const inner = [el('span', { class: 'pos num', text: String(i + 1) }), img(e.avatar, e.name, 'avatar-sm'),
-        el('div', { class: 'who' }, el('div', { class: 'n', text: e.me ? e.name + ' (você)' : e.name }), el('div', { class: 's', text: sub })), val];
-      return e.me ? el('div', { class: 'rk me' }, inner) : el('button', { class: 'rk', type: 'button', 'aria-label': 'Abrir perfil de ' + e.name, onclick: () => openFriend(e.tag) }, inner);
+      return rkRow(e, i, val, 'Melhor série ' + kgFmt(s.bestSet.kg) + ' kg × ' + s.bestSet.reps + (rkMode === 'points' ? '  |  1RM ' + kgFmt(s.best1RM) : '  |  ' + s.points + ' pts'));
     });
     if (!entries[0].stats) rows.push(el('p', { class: 'empty', text: 'Você ainda não tem registro neste exercício.' }));
     box.replaceChildren(...rows);
   }
 
-  /* ================= Amigos ================= */
   async function renderFriends() {
     const s = await API.listSocial();
     const lists = $('#fr-lists');
     if (s.error) { lists.replaceChildren(); return; }
     const person = (u, acts) => el('div', { class: 'rk' }, img(avatarSrc(u.name, u.color), u.name, 'avatar-sm'),
       el('div', { class: 'who' }, el('div', { class: 'n', text: u.name }), el('div', { class: 's num', text: u.tag })), acts || null);
-    const sections = [];
+    const out = [];
     if (s.incoming.length) {
-      sections.push(el('h2', { text: 'Solicitações recebidas' }), ...s.incoming.map((u) => person(u, el('div', { class: 'acts' },
-        el('button', { class: 'btn btn-primary', type: 'button', 'aria-label': 'Aceitar ' + u.name, onclick: async () => { await API.respond(u.tag, true); toast('Amigo adicionado'); renderFriends(); renderRankingTab(); } }, icon('check', 18)),
+      out.push(el('h2', { text: 'Solicitações recebidas' }), ...s.incoming.map((u) => person(u, el('div', { class: 'acts' },
+        el('button', { class: 'btn btn-primary', type: 'button', 'aria-label': 'Aceitar ' + u.name, onclick: async () => { await API.respond(u.tag, true); toast('Amigo adicionado'); renderFriends(); } }, icon('check', 18)),
         el('button', { class: 'btn', type: 'button', 'aria-label': 'Recusar ' + u.name, onclick: async () => { await API.respond(u.tag, false); renderFriends(); } }, icon('x', 18))))));
     }
-    if (s.outgoing.length) sections.push(el('h2', { text: 'Aguardando resposta' }), ...s.outgoing.map((u) => person(u, el('span', { class: 'muted', text: 'Pendente' }))));
-    sections.push(el('h2', { text: 'Amigos' }));
-    if (!s.friends.length) sections.push(el('p', { class: 'empty', text: 'Você ainda não tem amigos. Busque pela tag, como nome#1234.' }));
+    if (s.outgoing.length) out.push(el('h2', { text: 'Aguardando resposta' }), ...s.outgoing.map((u) => person(u, el('span', { class: 'muted', text: 'Pendente' }))));
+    out.push(el('h2', { text: 'Amigos' }));
+    if (!s.friends.length) out.push(el('p', { class: 'empty', text: 'Você ainda não tem amigos. Busque pela tag, como nome#1234.' }));
     s.friends.forEach((u) => {
-      const open = el('button', { class: 'btn', type: 'button', text: 'Perfil', onclick: () => openFriend(u.tag) });
       const rm = el('button', { class: 'btn-ghost danger', type: 'button', text: 'Remover', 'aria-label': 'Remover ' + u.name });
-      confirmTap(rm, 'Confirmar', async () => { await API.removeFriend(u.tag); renderFriends(); renderRankingTab(); });
-      sections.push(person(u, el('div', { class: 'acts' }, open, rm)));
+      confirmTap(rm, 'Confirmar', async () => { await API.removeFriend(u.tag); renderFriends(); });
+      out.push(person(u, el('div', { class: 'acts' }, el('button', { class: 'btn', type: 'button', text: 'Perfil', onclick: () => openFriend(u.tag) }), rm)));
     });
-    lists.replaceChildren(...sections);
+    lists.replaceChildren(...out);
   }
   $('#fr-search').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -362,69 +375,113 @@
     out.replaceChildren(el('div', { class: 'rk' }, img(avatarSrc(u.name, u.color), u.name, 'avatar-sm'), el('div', { class: 'who' }, el('div', { class: 'n', text: u.name }), el('div', { class: 's num', text: u.tag })), act));
   });
 
-  /* ================= Treino ================= */
+  /* ================= Treino: catálogo e rascunho ================= */
   let W = loadDraft(), catalog = [];
   function loadDraft() {
-    try { const d = JSON.parse(localStorage.getItem('bunker_draft')); if (d && Array.isArray(d.exercises)) return d; } catch (e) { /* sem rascunho */ }
-    return { startedAt: null, exercises: [] };
+    const d = store.get('bunker_draft', null);
+    return d && Array.isArray(d.exercises) ? d : { startedAt: null, exercises: [] };
   }
-  const saveDraft = () => { try { localStorage.setItem('bunker_draft', JSON.stringify(W)); } catch (e) { /* ignora */ } };
-
+  const saveDraft = () => store.set('bunker_draft', W);
   async function refreshCatalog() {
     catalog = (await DB.getAll('exercises')).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
     $('#ex-select').replaceChildren(...catalog.map((e) => el('option', { value: e.id, text: e.name })));
   }
-  async function addToWorkout(name) {
-    if (W.exercises.some((e) => e.name.toLowerCase() === name.toLowerCase())) return toast('Exercício já está no treino');
-    const last = await DB.lastFor(name);
+  async function ensureExercise(name) {
+    if (!catalog.some((e) => e.name.toLowerCase() === name.toLowerCase())) await DB.put('exercises', { name, base: true });
+  }
+
+  function addToWorkout(name) {
+    if (W.exercises.some((e) => e.name.toLowerCase() === name.toLowerCase())) return false;
+    const rec = catalog.find((e) => e.name.toLowerCase() === name.toLowerCase());
+    const range = rec && Array.isArray(rec.range) ? rec.range : [8, 12];
+    const sessions = Rank.sessionsFor(workouts, name);
+    const prev = sessions.length ? sessions[sessions.length - 1] : [];
+    const target = P.suggest(sessions, range, name);
+    const stats = Rank.statsFromSessions(sessions);
+    const n = Math.min(6, Math.max(1, prev.length || 3));
     W.startedAt = W.startedAt || new Date().toISOString();
-    W.exercises.push({ name, last, sets: [{ kg: last ? last.kg : 20, reps: last ? last.reps : 10, done: false }] });
+    W.exercises.push({ name, range, target, prev, best1RM: stats ? stats.best1RM : 0,
+      sets: Array.from({ length: n }, () => ({ kg: target ? target.kg : 20, reps: target ? target.reps : range[0], done: false, pr: false })) });
+    return true;
+  }
+  function cycleRange(ex) {
+    const i = P.RANGES.findIndex((r) => r[0] === ex.range[0] && r[1] === ex.range[1]);
+    ex.range = P.RANGES[(i + 1) % P.RANGES.length].slice();
+    ex.target = P.suggest(Rank.sessionsFor(workouts, ex.name), ex.range, ex.name);
+    const rec = catalog.find((e) => e.name.toLowerCase() === ex.name.toLowerCase());
+    if (rec) { rec.range = ex.range; DB.put('exercises', rec); }
     saveDraft(); renderWorkout();
   }
-  function stepper(unit, value, step, min, onSet) {
-    const input = el('input', { type: 'number', inputmode: 'decimal', step: String(step), min: String(min), value: String(value), 'aria-label': unit === 'kg' ? 'Carga em kg' : 'Repetições' });
-    input.addEventListener('change', () => { const v = parseFloat(input.value.replace(',', '.')); onSet(isNaN(v) ? min : Math.max(min, Math.min(v, 9999))); });
+  function applyTarget(ex) {
+    if (!ex.target) return;
+    ex.sets.forEach((s) => { if (!s.done) { s.kg = ex.target.kg; s.reps = ex.target.reps; } });
+    saveDraft(); renderWorkout(); toast('Meta aplicada às séries pendentes');
+  }
+  function toggleDone(ex, s) {
+    s.done = !s.done;
+    if (s.done) {
+      s.pr = ex.best1RM > 0 && Rank.est1RM(s.kg, s.reps) > ex.best1RM;
+      if (s.pr) toast('Novo recorde de 1RM estimado');
+      if (autoRest) startRest(restSec);
+    } else s.pr = false;
+    saveDraft(); renderWorkout();
+  }
+
+  function stepper(unit, value, step, min, max, onSet) {
+    const input = el('input', { type: 'number', inputmode: 'decimal', step: String(step), min: String(min), max: String(max), value: String(value), 'aria-label': unit === 'kg' ? 'Carga em kg' : 'Repetições' });
+    const clamp = (v) => Math.min(max, Math.max(min, v));
+    input.addEventListener('change', () => { const v = parseFloat(input.value.replace(',', '.')); onSet(isNaN(v) ? min : clamp(v)); });
     const sign = (n) => (n > 0 ? '+' : '−') + kgFmt(Math.abs(n));
     return el('div', { class: 'step' },
-      el('button', { class: 'btn', type: 'button', 'aria-label': 'Diminuir ' + unit, onclick: () => onSet(Math.max(min, value - step)), text: sign(-step) }),
+      el('button', { class: 'btn', type: 'button', 'aria-label': 'Diminuir ' + unit, onclick: () => onSet(clamp(value - step)), text: sign(-step) }),
       el('div', { class: 'val' }, input, el('span', { text: unit })),
-      el('button', { class: 'btn', type: 'button', 'aria-label': 'Aumentar ' + unit, onclick: () => onSet(value + step), text: sign(step) }));
+      el('button', { class: 'btn', type: 'button', 'aria-label': 'Aumentar ' + unit, onclick: () => onSet(clamp(value + step)), text: sign(step) }));
   }
   function renderWorkout() {
     $('#workout-list').replaceChildren(...W.exercises.map((ex, ei) => {
-      const lastTxt = ex.last ? 'Último: ' + kgFmt(ex.last.kg) + ' kg × ' + ex.last.reps + ' em ' + shortDate(ex.last.date) : 'Sem registro anterior';
-      const sets = ex.sets.map((s, si) => {
-        const cb = el('input', { type: 'checkbox', 'aria-label': 'Série ' + (si + 1) + ' concluída' });
-        cb.checked = s.done;
-        cb.addEventListener('change', () => { s.done = cb.checked; saveDraft(); renderWorkout(); });
-        return el('div', { class: 'set' + (s.done ? ' done' : '') },
-          el('div', { class: 'set-top' }, el('span', { class: 'set-n', text: 'Série ' + (si + 1) }), el('label', { class: 'chk' }, el('span', { text: 'Concluída' }), cb)),
-          el('div', { class: 'steppers' },
-            stepper('kg', s.kg, 2.5, 0, (v) => { s.kg = v; saveDraft(); renderWorkout(); }),
-            stepper('reps', s.reps, 1, 0, (v) => { s.reps = Math.round(v); saveDraft(); renderWorkout(); })));
-      });
+      const range = ex.range || [8, 12], prev = ex.prev || [], t = ex.target;
+      const meta = el('div', { class: 'ex-meta' },
+        t ? el('button', { class: 'target', type: 'button', 'aria-label': 'Aplicar meta às séries pendentes', onclick: () => applyTarget(ex) },
+              el('span', { class: 'num', text: 'Meta ' + kgFmt(t.kg) + ' kg × ' + t.reps }), el('span', { class: 'tag' + (t.kind === 'hold' ? ' tag-hold' : ''), text: t.tag }))
+          : el('span', { class: 'nohist', text: 'Sem histórico: defina a primeira marca' }),
+        el('button', { class: 'chip sm', type: 'button', 'aria-label': 'Faixa de repetições ' + range[0] + ' a ' + range[1] + '. Toque para alternar', text: range[0] + '–' + range[1], onclick: () => { ex.range = range; cycleRange(ex); } }));
+      const sets = ex.sets.map((s, si) => el('div', { class: 'set' + (s.done ? ' done' : '') },
+        el('div', { class: 'set-top' },
+          el('span', { class: 'set-n num', text: String(si + 1).padStart(2, '0') }),
+          el('span', { class: 'prev num', text: 'Ant. ' + (prev[si] ? kgFmt(prev[si].kg) + '×' + prev[si].reps : '—') }),
+          s.pr ? el('span', { class: 'pr', text: 'Recorde' }) : null,
+          el('button', { class: 'done-btn', type: 'button', 'aria-pressed': String(s.done), 'aria-label': 'Série ' + (si + 1) + ' concluída', onclick: () => toggleDone(ex, s) }, icon('check', 22))),
+        el('div', { class: 'steppers' },
+          stepper('kg', s.kg, 2.5, 0, Rank.MAX_KG, (v) => { s.kg = v; saveDraft(); renderWorkout(); }),
+          stepper('reps', s.reps, 1, 0, Rank.MAX_REPS, (v) => { s.reps = Math.round(v); saveDraft(); renderWorkout(); }))));
       return el('div', { class: 'ex' },
         el('div', { class: 'ex-head' }, el('h3', { text: ex.name }),
           el('button', { class: 'btn-ghost', type: 'button', text: 'Remover', 'aria-label': 'Remover ' + ex.name, onclick: () => { W.exercises.splice(ei, 1); saveDraft(); renderWorkout(); } })),
-        el('p', { class: 'last', text: lastTxt }), sets,
-        el('button', { class: 'btn add-set', type: 'button', text: 'Adicionar série', onclick: () => { const p = ex.sets[ex.sets.length - 1] || { kg: 20, reps: 10 }; ex.sets.push({ kg: p.kg, reps: p.reps, done: false }); saveDraft(); renderWorkout(); } }));
+        meta, sets,
+        el('button', { class: 'btn add-set', type: 'button', text: 'Adicionar série', onclick: () => { const p = ex.sets[ex.sets.length - 1] || { kg: 20, reps: range[0] }; ex.sets.push({ kg: p.kg, reps: p.reps, done: false, pr: false }); saveDraft(); renderWorkout(); } }));
     }));
     let vol = 0, done = 0;
     W.exercises.forEach((e) => e.sets.forEach((s) => { if (s.done) { vol += s.kg * s.reps; done++; } }));
     $('#volume').textContent = kgFmt(vol) + ' kg';
     $('#w-save').disabled = done === 0;
   }
-  $('#ex-add').addEventListener('click', () => { const ex = catalog.find((e) => e.id === $('#ex-select').value); if (ex) addToWorkout(ex.name); });
+  $('#ex-add').addEventListener('click', () => {
+    const ex = catalog.find((e) => e.id === $('#ex-select').value);
+    if (!ex) return;
+    if (!addToWorkout(ex.name)) return toast('Exercício já está no treino');
+    saveDraft(); renderWorkout();
+  });
   $('#ex-create').addEventListener('click', async () => {
     const inp = $('#ex-new'), name = inp.value.trim().replace(/\s+/g, ' ');
     if (!name) return toast('Digite o nome do exercício');
     let ex = catalog.find((e) => e.name.toLowerCase() === name.toLowerCase());
     if (!ex) { ex = await DB.put('exercises', { name, base: false }); await refreshCatalog(); }
     inp.value = ''; $('#ex-select').value = ex.id;
-    addToWorkout(ex.name);
+    if (!addToWorkout(ex.name)) return toast('Exercício já está no treino');
+    saveDraft(); renderWorkout();
   });
   $('#w-save').addEventListener('click', async () => {
-    const exs = W.exercises.map((e) => ({ name: e.name, sets: e.sets.filter((s) => s.done).map((s) => ({ kg: s.kg, reps: s.reps })) })).filter((e) => e.sets.length);
+    const exs = W.exercises.map((e) => ({ name: e.name, sets: e.sets.filter((s) => s.done && s.kg >= 0 && s.kg <= Rank.MAX_KG && s.reps > 0 && s.reps <= Rank.MAX_REPS).map((s) => ({ kg: s.kg, reps: s.reps })) })).filter((e) => e.sets.length);
     if (!exs.length) return;
     const volume = exs.reduce((a, e) => a + e.sets.reduce((b, s) => b + s.kg * s.reps, 0), 0);
     await DB.put('workouts', { type: 'workout', date: new Date().toISOString(), started_at: W.startedAt, duration_s: Math.round((Date.now() - new Date(W.startedAt).getTime()) / 1000), exercises: exs, volume, sync_status: 'pending' });
@@ -435,25 +492,96 @@
   });
   confirmTap($('#w-discard'), 'Confirmar descarte', () => { W = { startedAt: null, exercises: [] }; saveDraft(); renderWorkout(); });
 
-  /* Descanso */
-  let rest = null;
-  const restCard = $('#rest');
-  function restUI(phase, alert, text) {
-    restCard.dataset.phase = phase; restCard.dataset.alert = String(alert);
-    $('#rest-time').textContent = text; $('#rest-stop').disabled = phase === 'idle';
+  /* ================= Treino: montar sessão por equipamento ================= */
+  const genEquip = new Set(P.EQUIP), genMuscle = new Set();
+  $('#gen-open').append(icon('wand', 18), 'Montar treino');
+  function genChips(host, list, selected) {
+    host.replaceChildren(...list.map((n) => el('button', { class: 'chip', type: 'button', 'aria-pressed': String(selected.has(n)), text: n, onclick: (ev) => {
+      if (selected.has(n)) selected.delete(n); else selected.add(n);
+      ev.currentTarget.setAttribute('aria-pressed', String(selected.has(n)));
+    } })));
   }
-  const stopRest = () => { if (rest) rest.stop(); rest = null; restUI('idle', false, '00:00'); };
-  document.querySelectorAll('[data-rest]').forEach((b) => b.addEventListener('click', () => {
+  $('#gen-open').addEventListener('click', () => {
+    genChips($('#gen-equip'), P.EQUIP, genEquip);
+    genChips($('#gen-muscle'), P.MUSCLES, genMuscle);
+    $('#gen-hint').textContent = 'Sem foco marcado, a sessão cobre o corpo todo. Exercícios treinados há mais tempo entram primeiro.';
+    $('#gen-dlg').showModal();
+  });
+  $('#gen-go').addEventListener('click', async () => {
+    if (!genEquip.size) { $('#gen-hint').textContent = 'Marque ao menos um equipamento.'; return; }
+    const last = {};
+    workouts.forEach((w) => { const t = new Date(w.date).getTime(); w.exercises.forEach((e) => { last[e.name] = Math.max(last[e.name] || 0, t); }); });
+    const names = P.generate([...genEquip], [...genMuscle], last);
+    if (!names.length) { $('#gen-hint').textContent = 'Nenhum exercício para essa combinação. Marque mais equipamentos.'; return; }
+    for (const n of names) await ensureExercise(n);
+    await refreshCatalog();
+    const added = names.filter((n) => addToWorkout(n)).length;
+    saveDraft(); renderWorkout();
+    $('#gen-dlg').close();
+    toast(added ? added + ' exercícios adicionados' : 'Esses exercícios já estão no treino');
+  });
+
+  /* ================= Descanso (dock recolhível) ================= */
+  const dock = $('#dock');
+  let rest = null, restSec = Number(store.get('bunker_rest', 90)) || 90, autoRest = store.get('bunker_auto', true) !== false, dockOpen = false;
+  $('#dock-chev').append(icon('chevron', 20));
+  function updateDock() {
+    const on = curTab === 'treino' && !$('#sub-sessao').hidden;
+    dock.hidden = !on;
+    document.body.classList.toggle('has-dock', on);
+    document.body.classList.toggle('dock-open', on && dockOpen);
+  }
+  function setDockOpen(o) {
+    dockOpen = o; dock.dataset.open = String(o);
+    $('#dock-bar').setAttribute('aria-expanded', String(o)); $('#dock-panel').hidden = !o;
+    updateDock();
+  }
+  $('#dock-bar').addEventListener('click', () => setDockOpen(!dockOpen));
+  function dockUI(phase, alert, text) {
+    dock.dataset.phase = phase; dock.dataset.alert = String(alert);
+    $('#dock-time').textContent = text; $('#dock-stop').disabled = phase === 'idle';
+  }
+  function startRest(sec) {
     if (rest) rest.stop();
-    const sec = parseInt(b.dataset.rest, 10);
+    restSec = sec; store.set('bunker_rest', sec);
     rest = new Engine({
       phases: [{ type: 'rest', label: 'Descanso', ms: sec * 1000, alert: true }],
-      onTick: (t) => restUI('rest', t.alert, fmt(t.remaining)),
-      onDone: () => { restUI('idle', false, '00:00'); rest = null; toast('Descanso concluído'); }
+      onTick: (t) => dockUI('rest', t.alert, fmt(t.remaining)),
+      onDone: () => { dockUI('idle', false, '00:00'); rest = null; toast('Descanso concluído'); }
     });
     rest.start();
-  }));
-  $('#rest-stop').addEventListener('click', stopRest);
+  }
+  const stopRest = () => { if (rest) rest.stop(); rest = null; dockUI('idle', false, '00:00'); };
+  document.querySelectorAll('[data-rest]').forEach((b) => b.addEventListener('click', () => startRest(parseInt(b.dataset.rest, 10))));
+  $('#dock-stop').addEventListener('click', stopRest);
+  const autoBtn = $('#dock-auto');
+  autoBtn.setAttribute('aria-pressed', String(autoRest));
+  autoBtn.addEventListener('click', () => { autoRest = !autoRest; store.set('bunker_auto', autoRest); autoBtn.setAttribute('aria-pressed', String(autoRest)); });
+
+  /* ================= Treino: evolução ================= */
+  $('#ev-ex').addEventListener('change', drawEvolution);
+  function renderEvolution() {
+    const names = Rank.exerciseNames(workouts).sort((a, b) => a.localeCompare(b, 'pt-BR'));
+    const sel = $('#ev-ex'), prev = sel.value;
+    sel.hidden = !names.length;
+    sel.replaceChildren(...names.map((n) => el('option', { value: n, text: n })));
+    if (names.includes(prev)) sel.value = prev;
+    drawEvolution();
+  }
+  function drawEvolution() {
+    const name = $('#ev-ex').value, body = $('#ev-body');
+    if (!name) { body.replaceChildren(el('p', { class: 'empty', text: 'Salve treinos para ver a curva de 1RM estimado e o volume por exercício.' })); return; }
+    const ser = Rank.series(workouts, name).slice(-20);
+    const st = Rank.statsFromSessions(Rank.sessionsFor(workouts, name));
+    const lbl = (d) => shortDate(d);
+    const card = (title, value, svg) => el('div', { class: 'panel' }, el('div', { class: 'chart-title' }, el('span', { class: 'label', text: title }), el('span', { class: 'num', text: value })), svg);
+    const m = (v, l) => el('div', { class: 'metric' }, el('div', { class: 'v', text: v }), el('div', { class: 'l label', text: l }));
+    const lastE = ser.length ? ser[ser.length - 1] : null;
+    body.replaceChildren(
+      card('1RM estimado (kg)', lastE ? kgFmt(lastE.e1rm) : '-', chart('line', ser.map((s) => ({ label: lbl(s.date), value: s.e1rm })), 'Curva de 1RM estimado de ' + name)),
+      card('Volume por treino (kg)', lastE ? kgFmt(lastE.volume) : '-', chart('bar', ser.map((s) => ({ label: lbl(s.date), value: s.volume })), 'Volume por treino de ' + name)),
+      el('div', { class: 'metrics' }, m(st ? kgFmt(st.best1RM) + ' kg' : '-', 'Melhor 1RM'), m(st ? String(st.sessions) : '0', 'Treinos'), m(st ? String(st.loadPR) : '0', 'Recordes de carga'), m(st ? kgFmt(st.bestKg) + ' kg' : '-', 'Maior carga')));
+  }
 
   /* ================= Rounds ================= */
   const PRESETS = [
@@ -542,14 +670,16 @@
   /* ================= Boot ================= */
   (async function init() {
     try {
-      await DB.seed(); await refreshCatalog(); await loadProfile(); await loadWorkouts();
+      await DB.seed(); await refreshCatalog();
+      for (const e of P.CATALOG) await ensureExercise(e.name);
+      await refreshCatalog(); await loadProfile(); await loadWorkouts();
       await API.init(); session = API.getSession();
       Sync.configure({ url: 'https://tymlptebtyxvesxzmwvc.supabase.co/rest/v1/', anonKey: 'sb_publishable__Gt-pkfnCV1G42lf_SHMDA_iqwICYaZ', getToken: API.getSyncToken });
       const cb = await API.spotifyCallback();
       if (cb && cb.ok) { const tracks = await API.spotifyTopTracks(); if (tracks.length) await saveProfile({ top_tracks: tracks, spotify: { linked: true, simulated: false } }); showTab('perfil'); toast('Spotify conectado'); }
       else if (cb && cb.error) toast('Não foi possível conectar ao Spotify');
     } catch (e) { toast('Armazenamento local indisponível neste navegador'); }
-    renderWorkout(); setCfg(PRESETS[0]); updateBadge();
+    renderWorkout(); setCfg(PRESETS[0]); updateBadge(); updateDock();
     if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* sem SW: segue online */ });
   })();
 })();

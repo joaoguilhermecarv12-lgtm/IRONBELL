@@ -1,140 +1,123 @@
-// Motor de ranking: 1RM estimado (Epley), Pontos Bunker e sequência semanal. Funções puras.
-const BunkerRank = (() => {
+(() => {
   'use strict';
-  // Limites fisiológicos: séries fora deles são ignoradas em qualquer cálculo.
-  const MAX_KG = 1000, MAX_REPS = 100, STREAK_MIN = 2;
-  const valid = (s) => s && isFinite(s.kg) && isFinite(s.reps) && s.kg > 0 && s.kg <= MAX_KG && s.reps > 0 && s.reps <= MAX_REPS;
-  const est1RM = (kg, reps) => kg * (1 + reps / 30);
 
-  function statsFromSessions(sessions) {
-    let maxKg = 0, maxReps = 0, loadPR = 0, repPR = 0, started = false, best = null, n = 0;
-    const all = [];
-    sessions.forEach((sets) => {
-      let sKg = 0, sReps = 0;
-      sets.forEach((s) => {
-        if (!valid(s)) return;
-        const e = est1RM(s.kg, s.reps);
-        all.push(e);
-        if (!best || e > best.e) best = { e, kg: s.kg, reps: s.reps };
-        sKg = Math.max(sKg, s.kg);
-        sReps = Math.max(sReps, s.reps);
-      });
-      if (!sKg) return;
-      n++;
-      if (started) { if (sKg > maxKg) loadPR++; if (sReps > maxReps) repPR++; }
-      maxKg = Math.max(maxKg, sKg); maxReps = Math.max(maxReps, sReps);
-      started = true;
-    });
-    if (!best) return null;
-    const top3Sum = all.sort((a, b) => b - a).slice(0, 3).reduce((a, b) => a + b, 0);
-    const points = Math.round(best.e * 10) + 50 * loadPR + 20 * repPR + Math.round(top3Sum * 0.15);
-    return Object.freeze({
-      best1RM: Math.round(best.e * 10) / 10, bestSet: { kg: best.kg, reps: best.reps },
-      bestKg: maxKg, bestReps: maxReps, loadPR, repPR, top3Sum: Math.round(top3Sum * 10) / 10, points, sessions: n
-    });
+  function epley1RM(weight, reps) {
+    const w = Number(weight) || 0;
+    const r = Number(reps) || 0;
+    if (w <= 0 || r <= 0) return 0;
+    if (r === 1) return w;
+    return w * (1 + Math.min(r, 30) / 30);
   }
 
-  const byDate = (workouts) => workouts.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
-  function sessionsFor(workouts, name) {
-    return byDate(workouts).map((w) => {
-      const ex = (w.exercises || []).find((e) => e.name === name);
-      return ex ? ex.sets.map((s) => ({ kg: s.kg, reps: s.reps })).filter(valid) : [];
-    }).filter((s) => s.length);
-  }
-  // Série temporal por treino para os gráficos: 1RM estimado máximo e volume.
-  function series(workouts, name) {
-    return byDate(workouts).map((w) => {
-      const ex = (w.exercises || []).find((e) => e.name === name);
-      const sets = ex ? ex.sets.filter(valid) : [];
-      if (!sets.length) return null;
-      return { date: w.date, e1rm: Math.round(Math.max(...sets.map((s) => est1RM(s.kg, s.reps))) * 10) / 10, volume: Math.round(sets.reduce((a, s) => a + s.kg * s.reps, 0)) };
-    }).filter(Boolean);
-  }
-  const exerciseNames = (workouts) => [...new Set(workouts.flatMap((w) => (w.exercises || []).map((e) => e.name)))];
-  function statsMap(workouts) {
-    const out = {};
-    exerciseNames(workouts).forEach((n) => { const s = statsFromSessions(sessionsFor(workouts, n)); if (s) out[n] = s; });
-    return out;
-  }
-  function rank(entries, mode) {
-    const key = mode === 'rm' ? 'best1RM' : 'points';
-    const alt = mode === 'rm' ? 'points' : 'best1RM';
-    return entries.filter((e) => e.stats).sort((a, b) => b.stats[key] - a.stats[key] || b.stats[alt] - a.stats[alt]);
+  function isoWeek(dateStr) {
+    const d = new Date(dateStr);
+    if (Number.isNaN(d.getTime())) return '';
+    const utc = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+    const day = utc.getUTCDay() || 7;
+    utc.setUTCDate(utc.getUTCDate() + 4 - day);
+    const yearStart = new Date(Date.UTC(utc.getUTCFullYear(), 0, 1));
+    const weekNo = Math.ceil((((utc - yearStart) / 86400000) + 1) / 7);
+    return `${utc.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
   }
 
-  // Sequência semanal: semanas consecutivas (segunda a domingo, horário local) com ao menos STREAK_MIN treinos.
-  // A semana atual só entra na conta quando a meta já foi atingida; não quebra a sequência antes de acabar.
-  function weekStart(d) {
-    const x = new Date(d); x.setHours(0, 0, 0, 0);
-    x.setDate(x.getDate() - ((x.getDay() + 6) % 7));
-    return x.getTime();
-  }
-  const prevWeek = (k) => { const x = new Date(k); x.setDate(x.getDate() - 7); return x.getTime(); };
-  function streakInfo(dates, now) {
-    const counts = new Map();
-    dates.forEach((d) => { const t = new Date(d); if (!isNaN(t)) { const k = weekStart(t); counts.set(k, (counts.get(k) || 0) + 1); } });
-    let k = weekStart(now || Date.now()), streak = 0;
-    const thisWeek = counts.get(k) || 0;
-    if (thisWeek >= STREAK_MIN) streak++;
-    k = prevWeek(k);
-    while ((counts.get(k) || 0) >= STREAK_MIN) { streak++; k = prevWeek(k); }
-    return Object.freeze({ streak, thisWeek });
+  function weekStreak(workouts, rounds) {
+    const weeks = new Set();
+    workouts.forEach((w) => { const k = isoWeek(w.date); if (k) weeks.add(k); });
+    rounds.forEach((r) => { const k = isoWeek(r.date); if (k) weeks.add(k); });
+    if (!weeks.size) return 0;
+
+    let streak = 0;
+    const cursor = new Date();
+    for (let i = 0; i < 104; i++) {
+      const k = isoWeek(cursor.toISOString());
+      if (weeks.has(k)) {
+        streak++;
+      } else if (i > 0) {
+        break;
+      }
+      cursor.setDate(cursor.getDate() - 7);
+    }
+    return streak;
   }
 
+  function bestSetForExercise(workouts, exerciseId) {
+    let best1RM = 0;
+    let bestWeight = 0;
+    let bestReps = 0;
+    let sessions = 0;
 
-  /* ---- Análise de desempenho (gráficos) ---- */
-  // Uma sessão = { date, sets: [{kg, reps}] }.
-  function sessionMetrics(sessions) {
-    return sessions.map((s) => {
-      const sets = (s.sets || []).filter(valid);
-      if (!sets.length) return null;
-      const top = sets.reduce((a, x) => (x.kg > a.kg || (x.kg === a.kg && x.reps > a.reps) ? x : a));
-      return { date: s.date, maxKg: top.kg, repsAtMax: top.reps, volume: Math.round(sets.reduce((a, x) => a + x.kg * x.reps, 0)), sets: sets.length, e1rm: Math.round(Math.max(...sets.map((x) => est1RM(x.kg, x.reps))) * 10) / 10 };
-    }).filter(Boolean).sort((a, b) => (a.date < b.date ? -1 : 1));
-  }
-  const delta = (cur, prev) => (prev > 0 ? Math.round(((cur - prev) / prev) * 1000) / 10 : null);
-  function cardioMinutes(r) {
-    const m = (Number(r.completed_rounds) || 0) * (Number(r.work_s) || 0) / 60;
-    return Math.round(Math.min(600, Math.max(0, m)) * 10) / 10;
-  }
-  // Semanas (segunda a domingo), da mais antiga à atual.
-  function weekStarts(weeks, now) {
-    const out = [];
-    let k = weekStart(now || Date.now());
-    for (let i = 0; i < weeks; i++) { out.unshift(k); k = prevWeek(k); }
-    return out;
-  }
-  function weekly(sessions, starts) {
-    const out = starts.map(() => ({ maxKg: null, volume: null, sets: 0 }));
-    sessionMetrics(sessions).forEach((m) => {
-      const i = starts.indexOf(weekStart(new Date(m.date)));
-      if (i < 0) return;
-      const w = out[i];
-      w.maxKg = Math.max(w.maxKg || 0, m.maxKg);
-      w.volume = (w.volume || 0) + m.volume;
-      w.sets += m.sets;
-    });
-    return out;
-  }
-  // cardio: [{ date, minutes }]
-  function cardioWeekly(cardio, starts) {
-    const out = starts.map(() => 0);
-    cardio.forEach((c) => { const i = starts.indexOf(weekStart(new Date(c.date))); if (i >= 0) out[i] += Number(c.minutes) || 0; });
-    return out.map((v) => Math.round(v * 10) / 10);
-  }
-  // Resumo da semana atual: minutos de força (duração dos treinos) x cardio e séries por exercício.
-  function weekSummary(workouts, rounds, now) {
-    const k = weekStart(now || Date.now());
-    const inWeek = (d) => weekStart(new Date(d)) === k;
-    let strength = 0, sets = 0;
-    const by = {};
-    workouts.filter((w) => inWeek(w.date)).forEach((w) => {
-      strength += Math.min(300, (w.duration_s || 0) / 60);
-      (w.exercises || []).forEach((e) => { const n = e.sets.filter(valid).length; sets += n; by[e.name] = (by[e.name] || 0) + n; });
-    });
-    const cardio = rounds.filter((r) => inWeek(r.date)).reduce((a, r) => a + cardioMinutes(r), 0);
-    return Object.freeze({ strength: Math.round(strength), cardio: Math.round(cardio), sets, by });
+    for (const w of workouts) {
+      const ex = (w.exercises || []).find((e) => e.exerciseId === exerciseId);
+      if (!ex || !ex.sets || !ex.sets.length) continue;
+      sessions++;
+      for (const s of ex.sets) {
+        const rm = epley1RM(s.weight, s.reps);
+        if (rm > best1RM) {
+          best1RM = rm;
+          bestWeight = Number(s.weight) || 0;
+          bestReps = Number(s.reps) || 0;
+        }
+      }
+    }
+    return { oneRM: +best1RM.toFixed(1), weight: bestWeight, reps: bestReps, sessions };
   }
 
-  return Object.freeze({ MAX_KG, MAX_REPS, STREAK_MIN, est1RM, statsFromSessions, sessionsFor, series, exerciseNames, statsMap, rank, streakInfo, sessionMetrics, delta, cardioMinutes, weekStarts, weekly, cardioWeekly, weekSummary });
+  function scoreExercise(workouts, rounds, exerciseId) {
+    const best = bestSetForExercise(workouts, exerciseId);
+    const streak = weekStreak(workouts, rounds);
+    const consistencyBonus = 1 + Math.min(streak * 0.03 + best.sessions * 0.015, 0.35);
+    const points = Math.round(best.oneRM * 10 * consistencyBonus);
+    return { points, oneRM: best.oneRM, weight: best.weight, reps: best.reps, sessions: best.sessions, streak };
+  }
+
+  function exerciseTimeline(workouts, exerciseId) {
+    const sorted = [...workouts].sort((a, b) => new Date(a.date) - new Date(b.date));
+    const points = [];
+    for (const w of sorted) {
+      const ex = (w.exercises || []).find((e) => e.exerciseId === exerciseId);
+      if (!ex || !ex.sets || !ex.sets.length) continue;
+      let top1RM = 0;
+      let vol = 0;
+      for (const s of ex.sets) {
+        top1RM = Math.max(top1RM, epley1RM(s.weight, s.reps));
+        vol += (Number(s.weight) || 0) * (Number(s.reps) || 0);
+      }
+      points.push({ date: w.date, oneRM: +top1RM.toFixed(1), volume: Math.round(vol) });
+    }
+    return points;
+  }
+
+  function rank(entries, criterion = 'points') {
+    const key = criterion === 'oneRM' ? 'oneRM' : criterion === 'streak' ? 'streak' : 'points';
+    return [...entries].sort((a, b) => (b[key] || 0) - (a[key] || 0));
+  }
+
+  function weeklyMetrics(workouts, rounds) {
+    const cutoff = Date.now() - 7 * 86400000;
+    const recentW = workouts.filter((w) => new Date(w.date).getTime() >= cutoff);
+    const recentR = rounds.filter((r) => new Date(r.date).getTime() >= cutoff);
+
+    let volume = 0;
+    let sets = 0;
+    for (const w of recentW) {
+      for (const ex of (w.exercises || [])) {
+        for (const s of (ex.sets || [])) {
+          sets++;
+          volume += (Number(s.weight) || 0) * (Number(s.reps) || 0);
+        }
+      }
+    }
+    const cardioMin = Math.round(recentR.reduce((acc, r) => acc + (Number(r.totalSeconds) || 0), 0) / 60);
+    return {
+      workouts: recentW.length,
+      sets,
+      volume: Math.round(volume),
+      cardioMin,
+      streak: weekStreak(workouts, rounds)
+    };
+  }
+
+  window.BunkerRank = Object.freeze({
+    epley1RM, weekStreak, bestSetForExercise, scoreExercise, exerciseTimeline, rank, weeklyMetrics
+  });
 })();

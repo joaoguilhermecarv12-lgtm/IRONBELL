@@ -1,832 +1,1685 @@
 (() => {
   'use strict';
-  const { el, icon, googleG, avatarSrc, coverSrc, img, toast, confirmTap, copyText, kg: kgFmt, tons, shortDate, dateTime } = BunkerUI;
-  const DB = BunkerDB, API = BunkerAPI, Rank = BunkerRank, P = BunkerProgress, Charts = BunkerCharts, Sync = BunkerSync;
-  const { Engine, roundPhases, fmt, Sound } = BunkerTimer;
-  const $ = (s, r) => (r || document).querySelector(s);
 
-  const FOCUS = ['Hipertrofia', 'Força', 'Boxe', 'Condicionamento'];
-  const KINDS = { playlist: 'Playlist', track: 'Faixa', album: 'Álbum' };
-  const PURPLE = '#8B5CF6', BLUE = '#38BDF8';
-  const RING_COLORS = ['#8B5CF6', '#38BDF8', '#A855F7', '#2563EB', '#958EA0'];
-  const decimal = (n) => String(n).replace('.', ',');
+  const DB = window.BunkerDB;
+  const UI = window.BunkerUI;
+  const Timer = window.BunkerTimer;
+  const Rank = window.BunkerRank;
+  const Progress = window.BunkerProgress;
+  const Charts = window.BunkerCharts;
+  const API = window.BunkerAPI;
+  const Sync = window.BunkerSync;
 
-  let profile = null, workouts = [], rounds = [], session = null, curTab = 'treino';
-  let rkFriends = [], rkMode = 'points', cmpTag = null, cmpMetric = 'load', pfMetric = 'load';
+  const { el, icon, toast, confirmTap } = UI;
+  const main = document.getElementById('app');
+  const modalRoot = document.getElementById('modal-root');
 
-  const store = {
-    get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
-    set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignora */ } }
+  const TAB_ORDER = ['workout', 'timer', 'social', 'profile'];
+
+  const state = {
+    tab: 'workout',
+    workoutView: 'session',
+    exercises: [],
+    workouts: [],
+    rounds: [],
+    profile: null,
+    activeExerciseId: null,
+    sessionSets: {},
+    restOpen: false,
+    restTimer: null,
+    restRemaining: 0,
+    chartExerciseId: null,
+    chartMetric: 'oneRM',
+    roundCfg: { rounds: 3, work: 120, rest: 60 },
+    roundPreset: '3x2',
+    timerEngine: null,
+    socialView: 'rank',
+    rankExerciseId: null,
+    rankCriterion: 'points',
+    compareFriendId: null,
+    compareExerciseId: null,
+    compareMetric: 'oneRM',
+    friends: [],
+    incoming: [],
+    demoFriends: true,
+    pendingCount: 0
   };
-  const hasAccess = () => !!session || API.isDemo();
-  const updateBadge = () => Sync.pending().then((n) => { $('#pending').textContent = n ? n + ' pend.' : ''; }).catch(() => {});
-  Sync.onChange(updateBadge);
-  async function loadData() { [workouts, rounds] = await Promise.all([DB.getAll('workouts'), DB.getAll('rounds')]); }
-  const activeSub = (g) => { const b = document.querySelector('.seg[data-group="' + g + '"] button[aria-pressed="true"]'); return b ? b.dataset.sub : null; };
-  const pressSeg = (seg, btn) => seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === btn)));
 
-  document.addEventListener('click', (e) => { const b = e.target.closest('[data-close]'); if (b) b.closest('dialog').close(); });
+  /* ------------------------------------------------------------------------
+     Liquid Glass Dock: Viscous Stretch + 10-Second Auto-Collapse to Centered Orb
+     ------------------------------------------------------------------------ */
+  const navCtrl = (() => {
+    const nav = document.getElementById('liquid-nav');
+    const track = document.getElementById('liquid-nav-track');
+    const pill = document.getElementById('liquid-pill');
+    const wakeZone = document.getElementById('nav-wake-zone');
+    const btns = track ? Array.from(track.querySelectorAll('.nav-btn')) : [];
+    let collapseTimer = null;
 
-  /* ================= Navegação ================= */
-  function showTab(name) {
-    curTab = name;
-    document.querySelectorAll('.nav button').forEach((b) => b.setAttribute('aria-selected', String(b.dataset.tab === name)));
-    document.querySelectorAll('.tab').forEach((s) => { s.hidden = s.id !== 'tab-' + name; });
-    window.scrollTo(0, 0);
-    updateDock();
-    if (name === 'perfil') renderProfile();
-    if (name === 'social') renderSocial();
-    if (name === 'treino' && activeSub('treino') === 'desempenho') renderPerformance();
-  }
-  document.querySelectorAll('.nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
-  document.querySelectorAll('.seg[data-group]').forEach((seg) => {
-    seg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
-      const g = seg.dataset.group;
-      pressSeg(seg, b);
-      document.querySelectorAll('[data-group="' + g + '"]:not(.seg)').forEach((p) => { p.hidden = p.id !== 'sub-' + b.dataset.sub; });
-      updateDock();
-      if (g === 'treino') { if (b.dataset.sub === 'desempenho') renderPerformance(); if (b.dataset.sub === 'historico') renderHistory(); }
-      if (g === 'social') renderSocial();
-    }));
-  });
-  $('[data-group="social"] [data-sub="rank"]').prepend(icon('leaderboard', 18));
-  $('[data-group="social"] [data-sub="amigos"]').prepend(icon('group', 18));
-
-  /* ================= Conta ================= */
-  let authMode = 'login', authBusy = false;
-  function setAuthMode(m) {
-    authMode = m;
-    $('#au-submit').textContent = m === 'login' ? 'Entrar' : 'Criar conta';
-    $('#au-toggle').textContent = m === 'login' ? 'Criar conta' : 'Já tenho conta';
-    $('#au-pass').autocomplete = m === 'login' ? 'current-password' : 'new-password';
-    $('#auth-err').textContent = '';
-  }
-  function openAuth() { setAuthMode('login'); const d = $('#auth-dlg'); if (!d.open) d.showModal(); }
-  $('#au-g-icon').append(googleG());
-  $('#au-toggle').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'signup' : 'login'));
-  $('#sc-login').addEventListener('click', openAuth);
-  $('#sc-demo-start').addEventListener('click', () => { API.enterDemo(); renderSocial(); toast('Modo demonstração ativado'); });
-  $('#sc-demo-exit').addEventListener('click', () => { API.exitDemo(); cmpTag = null; renderSocial(); toast('Modo demonstração encerrado'); });
-  const setAuthBusy = (on) => { authBusy = on; ['#au-submit', '#au-google', '#au-toggle'].forEach((s) => { $(s).disabled = on; }); };
-  const AUTH_MSG = { invalid: 'E-mail ou senha inválidos. A senha precisa de ao menos 8 caracteres.', locked: 'Muitas tentativas. Aguarde 30 segundos.', busy: 'Aguarde a resposta anterior.', confirm: 'Enviamos um link de confirmação ao seu e-mail. Confirme e depois entre.', network: 'Sem conexão com o servidor. Tente de novo.' };
-  async function afterLogin(r) {
-    session = API.getSession();
-    if (profile.display_name === 'Atleta' && !profile.tag_locked && r.suggestedName && r.suggestedName !== 'Atleta') await saveProfile({ display_name: r.suggestedName });
-    $('#auth-dlg').close();
-    toast('Conta conectada');
-    renderProfile(); if (curTab === 'social') renderSocial();
-    Sync.pushAll();
-  }
-  async function doAuth(fn) {
-    if (authBusy) return;
-    setAuthBusy(true);
-    $('#auth-err').textContent = '';
-    try {
-      const r = await fn();
-      if (r.error) $('#auth-err').textContent = AUTH_MSG[r.error] || AUTH_MSG.invalid; else await afterLogin(r);
-    } catch (e) { $('#auth-err').textContent = 'Não foi possível entrar agora. Tente de novo.'; }
-    finally { $('#au-pass').value = ''; setAuthBusy(false); }
-  }
-  $('#auth-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    doAuth(() => API.signInEmail({ email: $('#au-email').value.trim(), password: $('#au-pass').value, mode: authMode, hp: $('#au-hp').value }));
-  });
-  $('#au-google').addEventListener('click', () => doAuth(() => API.signInGoogle()));
-
-  /* ================= Perfil: dados ================= */
-  function makeTag(name) {
-    const slug = String(name || 'atleta').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 12) || 'atleta';
-    const n = new Uint16Array(1); crypto.getRandomValues(n);
-    return slug + '#' + String(1000 + (n[0] % 9000));
-  }
-  async function loadProfile() {
-    let p = await DB.get('profile', 'me');
-    if (!p) {
-      p = { id: 'me', display_name: 'Atleta', tag: makeTag('atleta'), tag_locked: false, bio: '', focus: 'Hipertrofia', avatar: null, playlist: null, top_tracks: [], spotify: { linked: false, simulated: false }, updated_at: new Date().toISOString(), sync_status: 'pending' };
-      await DB.put('profile', p);
+    function getActiveIndex() {
+      const idx = TAB_ORDER.indexOf(state.tab);
+      return idx >= 0 ? idx : 0;
     }
-    profile = p;
-  }
-  async function saveProfile(patch) {
-    Object.assign(profile, patch, { updated_at: new Date().toISOString(), sync_status: 'pending' });
-    await DB.put('profile', profile);
-    updateBadge();
-  }
-  // Valida tipo/MIME real, tamanho, recorta 256×256 e reexporta (remove EXIF/GPS).
-  async function processAvatar(file) {
-    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type) || !/\.(jpe?g|png|webp)$/i.test(file.name)) throw new Error('Formato não suportado. Use JPEG, PNG ou WebP.');
-    if (file.size > 5 * 1024 * 1024) throw new Error('A imagem passa de 5 MB.');
-    const head = new Uint8Array(await file.slice(0, 12).arrayBuffer());
-    const is = (a, o) => a.every((b, i) => head[(o || 0) + i] === b);
-    if (!(is([0xFF, 0xD8, 0xFF]) || is([0x89, 0x50, 0x4E, 0x47]) || (is([0x52, 0x49, 0x46, 0x46]) && is([0x57, 0x45, 0x42, 0x50], 8)))) throw new Error('O conteúdo do arquivo não é uma imagem válida.');
-    let bmp;
-    try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
-    catch (e) { try { bmp = await createImageBitmap(file); } catch (e2) { throw new Error('Não foi possível ler a imagem.'); } }
-    if (bmp.width * bmp.height > 50e6) { bmp.close && bmp.close(); throw new Error('Imagem grande demais.'); }
-    const S = 256, side = Math.min(bmp.width, bmp.height);
-    const c = document.createElement('canvas'); c.width = c.height = S;
-    const ctx = c.getContext('2d');
-    ctx.fillStyle = '#15151F'; ctx.fillRect(0, 0, S, S);
-    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, S, S);
-    bmp.close && bmp.close();
-    let blob = await new Promise((r) => c.toBlob(r, 'image/webp', 0.82));
-    if (!blob || blob.type !== 'image/webp') blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', 0.82));
-    if (!blob) throw new Error('Falha ao processar a imagem.');
-    return new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error('Falha ao processar a imagem.')); fr.readAsDataURL(blob); });
-  }
 
-  /* ================= Perfil: blocos ================= */
-  const myStats = () => Rank.statsMap(workouts);
-  function statsBlock() {
-    const vol = workouts.reduce((a, w) => a + (w.volume || 0), 0);
-    const st = Rank.streakInfo(workouts.map((w) => w.date));
-    const s = (l, v, cls, b) => el('div', { class: 'stat' + (b ? ' b' : '') }, el('span', { class: 'label', text: l }), el('span', { class: 'v ' + (cls || ''), text: v }));
-    return el('section', { class: 'stats3' }, s('Treinos', String(workouts.length)), s('Volume', tons(vol), 'p'), s('Sequência', st.streak + ' sem', 's', true));
-  }
-  function recordsBlock(statsByEx) {
-    const top = Object.entries(statsByEx).sort((a, b) => b[1].best1RM - a[1].best1RM).slice(0, 5);
-    return el('div', { class: 'card' }, top.length
-      ? top.map(([n, s]) => el('div', { class: 'rec' }, el('span', { class: 'n', text: n }), el('span', { class: 'num', text: kgFmt(s.bestSet.kg) + ' kg × ' + s.bestSet.reps + '  |  1RM ' + kgFmt(s.best1RM) })))
-      : el('p', { class: 'muted', text: 'Nenhum recorde ainda. Salve um treino para ver seus melhores levantamentos.' }));
-  }
-  const validPl = (pl) => pl && KINDS[pl.kind] && typeof pl.id === 'string' && /^[a-zA-Z0-9]{22}$/.test(pl.id);
+    function positionPill(idx, stretch = false) {
+      if (!pill || !btns[idx] || (nav && nav.classList.contains('is-collapsed'))) return;
+      const target = btns[idx];
+      const x = target.offsetLeft;
+      const w = target.offsetWidth;
+      if (!w) return;
 
-  function spotifyBlock(p, editable) {
-    const box = el('section', { class: 'card' });
-    box.append(el('header', { class: 'sp-head' }, el('div', { class: 'l' }, el('span', { class: 'dot' }), el('span', { class: 'label', text: 'Spotify · Playlist ativa' })), icon('eq', 20)));
-    const pl = p.playlist;
-    if (pl) {
-      const holder = el('div', {});
-      const row = el('div', { class: 'sp-card' },
-        img(pl.cover || coverSrc(p.color || PURPLE, 3), 'Capa de ' + (pl.title || 'playlist'), 'cover'),
-        el('div', { class: 'sp-meta' }, el('div', { class: 't', text: pl.title || KINDS[pl.kind] || 'Spotify' }), el('div', { class: 'muted', text: pl.sub || KINDS[pl.kind] || '' })));
-      if (validPl(pl)) {
-        row.append(
-          el('button', { class: 'sp-open', type: 'button', 'aria-label': 'Abrir no Spotify', onclick: () => { const q = API.parseSpotifyUrl('https://open.spotify.com/' + pl.kind + '/' + pl.id); if (q) window.open(q.url, '_blank', 'noopener,noreferrer'); } }, icon('external', 18)),
-          el('button', { class: 'sp-play', type: 'button', 'aria-label': 'Prévia da playlist', onclick: () => {
-            if (holder.firstChild) { holder.replaceChildren(); return; }
-            holder.append(el('iframe', { class: 'sp-frame', src: 'https://open.spotify.com/embed/' + pl.kind + '/' + pl.id, height: pl.kind === 'track' ? '152' : '352', allow: 'encrypted-media', sandbox: 'allow-scripts allow-same-origin allow-popups', title: 'Prévia do Spotify' }));
-          } }, icon('play', 18, true)));
-      }
-      box.append(row, holder);
-      if (!validPl(pl)) box.append(el('p', { class: 'muted', text: 'Dados de teste: sem link para abrir.' }));
-    } else box.append(el('p', { class: 'muted', text: editable ? 'Nenhuma playlist vinculada. Cole um link abaixo.' : 'Nenhuma playlist vinculada.' }));
+      pill.style.width = `${w}px`;
+      pill.style.transform = stretch
+        ? `translate3d(${x}px, 0, 0) scaleX(1.18) scaleY(0.90)`
+        : `translate3d(${x}px, 0, 0) scaleX(1) scaleY(1)`;
 
-    const tracks = p.top_tracks || [];
-    if (tracks.length) {
-      box.append(el('ol', { class: 'tracks' }, tracks.slice(0, 3).map((t, i) => el('li', { class: 'track' },
-        el('span', { class: 'idx', text: String(i + 1).padStart(2, '0') }),
-        img(t.cover || coverSrc(t.color || PURPLE, i + 5), 'Capa de ' + t.name, 'cover'),
-        el('div', { class: 'sp-meta' }, el('div', { class: 'nm', text: t.name }), el('div', { class: 'muted', text: t.artist }))))));
-      if (editable && profile.spotify && profile.spotify.simulated) box.append(el('p', { class: 'muted', text: 'Simulação local: faixas de teste.' }));
-    } else box.append(el('p', { class: 'muted', text: editable ? 'Conecte sua conta para listar as 3 músicas mais ouvidas nos treinos.' : 'Sem faixas para mostrar.' }));
-
-    if (editable) {
-      const err = el('p', { class: 'err', role: 'alert' });
-      const input = el('input', { class: 'field', type: 'url', maxlength: '200', placeholder: 'https://open.spotify.com/playlist/...', 'aria-label': 'Link do Spotify', autocomplete: 'off', spellcheck: 'false' });
-      const link = el('button', { class: 'btn btn-primary', type: 'button', text: 'Vincular' });
-      link.addEventListener('click', async () => {
-        err.textContent = '';
-        const parsed = API.parseSpotifyUrl(input.value);
-        if (!parsed) { err.textContent = 'Link inválido. Use um link de playlist, faixa ou álbum em open.spotify.com.'; return; }
-        link.disabled = true;
-        const meta = await API.fetchOEmbed(parsed);
-        link.disabled = false;
-        await saveProfile({ playlist: { kind: parsed.kind, id: parsed.id, url: parsed.url, title: (meta && meta.title) || KINDS[parsed.kind] + ' do Spotify', sub: KINDS[parsed.kind], cover: meta ? meta.cover : null } });
-        toast(meta ? 'Link vinculado' : 'Vinculado, mas a capa não pôde ser carregada');
-        renderProfile();
-      });
-      const conn = el('button', { class: 'btn wide', type: 'button' }, icon('eq', 18), 'Conectar conta Spotify');
-      conn.addEventListener('click', async () => {
-        conn.disabled = true;
-        try {
-          const r = await API.spotifyConnect();
-          if (r.mode === 'simulated') { await saveProfile({ top_tracks: r.tracks, spotify: { linked: true, simulated: true } }); toast('Faixas de teste sincronizadas'); renderProfile(); }
-        } catch (e) { toast('Não foi possível conectar ao Spotify'); }
-        conn.disabled = false;
-      });
-      box.append(el('p', { class: 'label', text: 'Vincular por link' }), el('div', { class: 'row' }, input, link), err, conn);
-      if (pl) {
-        const rm = el('button', { class: 'btn-ghost danger', type: 'button', text: 'Remover playlist' });
-        confirmTap(rm, 'Confirmar remoção', async () => { await saveProfile({ playlist: null }); renderProfile(); });
-        box.append(rm);
-      }
-    }
-    return box;
-  }
-
-  function renderProfile() {
-    const root = $('#perfil-root');
-    const fileIn = el('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', hidden: true });
-    fileIn.addEventListener('change', async () => {
-      const f = fileIn.files[0]; fileIn.value = '';
-      if (!f) return;
-      try { const data = await processAvatar(f); await saveProfile({ avatar: data }); renderProfile(); toast('Foto atualizada'); }
-      catch (e) { toast(e.message || 'Imagem inválida'); }
-    });
-    const avatar = el('div', { class: 'avatar-wrap' },
-      el('button', { class: 'avatar-btn', type: 'button', 'aria-label': 'Alterar foto de perfil', onclick: () => fileIn.click() }, img(profile.avatar || avatarSrc(profile.display_name, PURPLE), 'Foto de perfil', 'avatar')),
-      el('span', { class: 'cam' }, icon('camera', 14)));
-    const name = el('input', { class: 'pf-name', type: 'text', maxlength: '24', value: profile.display_name, autocomplete: 'off', 'aria-label': 'Nome de exibição' });
-    const tagPill = el('button', { class: 'tag-pill', type: 'button', 'aria-label': 'Copiar tag ' + profile.tag, onclick: async () => toast((await copyText(profile.tag)) ? 'Tag copiada' : 'Não foi possível copiar') }, el('span', { text: profile.tag }), icon('copy', 14));
-    const bio = el('textarea', { class: 'field', maxlength: '140', rows: '3', 'aria-label': 'Bio', placeholder: 'Bio (até 140 caracteres)' });
-    bio.value = profile.bio;
-    const cnt = el('span', { class: 'counter num', text: bio.value.length + '/140' });
-    bio.addEventListener('input', () => { cnt.textContent = bio.value.length + '/140'; });
-    let focus = profile.focus;
-    const chips = FOCUS.map((f) => el('button', { class: 'chip', type: 'button', 'aria-pressed': String(f === focus), text: f, onclick: () => { focus = f; chips.forEach((c) => c.setAttribute('aria-pressed', String(c.textContent === f))); } }));
-    const save = el('button', { class: 'btn btn-primary wide', type: 'button', text: 'Salvar perfil' });
-    save.addEventListener('click', async () => {
-      const n = name.value.trim().replace(/\s+/g, ' ').slice(0, 24) || 'Atleta';
-      const patch = { display_name: n, bio: bio.value.trim().slice(0, 140), focus };
-      if (!profile.tag_locked) { patch.tag = makeTag(n); patch.tag_locked = true; }
-      await saveProfile(patch);
-      renderProfile(); toast('Perfil salvo');
-    });
-    const account = el('div', { class: 'card' });
-    if (session) {
-      const out = el('button', { class: 'btn wide', type: 'button' }, icon('logout', 18), 'Sair da conta');
-      out.addEventListener('click', async () => { await API.signOut(); session = null; renderProfile(); if (curTab === 'social') renderSocial(); toast('Você saiu da conta'); });
-      account.append(el('p', { class: 'muted', text: 'Conta ativa (' + (session.provider === 'google' ? 'Google' : 'e-mail') + '). Dados prontos para sincronizar.' }), out);
-    } else {
-      account.append(el('p', { class: 'muted', text: 'Modo visitante. Entre para usar ranking, amigos e sincronização.' }), el('button', { class: 'btn btn-primary wide', type: 'button', text: 'Entrar', onclick: openAuth }));
-    }
-    root.replaceChildren(fileIn,
-      el('section', { class: 'card' }, el('div', { class: 'pf-top' }, avatar, el('div', { class: 'pf-id' }, name, tagPill)), bio, cnt,
-        el('p', { class: 'label', text: 'Foco principal' }), el('div', { class: 'chips' }, chips), el('div', { class: 'row' }, save)),
-      statsBlock(),
-      spotifyBlock(profile, true),
-      el('h2', { text: 'Recordes' }), recordsBlock(myStats()),
-      el('h2', { text: 'Conta' }), account);
-  }
-
-  async function openFriend(tag) {
-    const p = await API.getPublicProfile(tag);
-    if (!p) return toast('Perfil indisponível');
-    const stats = {};
-    Object.entries(p.lifts).forEach(([n, sessions]) => { const s = Rank.statsFromSessions(sessions); if (s) stats[n] = s; });
-    const st = Rank.streakInfo(p.dates || []);
-    $('#friend-root').replaceChildren(
-      el('div', { class: 'pf-friend' }, img(p.avatar || avatarSrc(p.name, p.color), 'Foto de ' + p.name, 'avatar-lg'),
-        el('div', {}, el('h3', { text: p.name }), el('div', { class: 'tagrow' }, el('span', { class: 'tag-pill', text: p.tag }), el('span', { class: 'muted', text: p.focus })),
-          el('div', { class: 'muted num', text: 'Sequência: ' + st.streak + ' sem' }))),
-      el('p', { class: 'bio', text: p.bio }),
-      el('h2', { text: 'Recordes' }), recordsBlock(stats),
-      spotifyBlock(p, false));
-    const d = $('#friend-dlg'); if (!d.open) d.showModal();
-  }
-
-  /* ================= Social: ranking, comparação direta, amigos, feed ================= */
-  async function renderSocial() {
-    const access = hasAccess();
-    $('#sc-gate').hidden = access; $('#sc-body').hidden = !access; $('#sc-demo').hidden = !API.isDemo();
-    if (!access) return;
-    if (activeSub('social') === 'rank') await renderRankingTab(); else await renderFriends();
-  }
-
-  // Séries do usuário por exercício (store `sets`). No modo demonstração, sem dados locais, usa histórico de exemplo.
-  async function mySeries(ex) {
-    const rec = catalog.find((e) => e.name === ex);
-    const rows = rec ? await DB.setsFor(rec.id) : [];
-    const by = new Map();
-    rows.forEach((r) => { if (!by.has(r.workout_id)) by.set(r.workout_id, { date: r.date, sets: [] }); by.get(r.workout_id).sets.push({ kg: r.kg, reps: r.reps }); });
-    let sessions = [...by.values()], cardio = rounds.map((r) => ({ date: r.date, minutes: Rank.cardioMinutes(r) })).filter((c) => c.minutes > 0), example = false;
-    if (API.isDemo()) {
-      const d = API.demoSelf();
-      if (!sessions.length && d.history[ex]) { sessions = d.history[ex]; example = true; }
-      if (!cardio.length) { cardio = d.cardio; example = true; }
-    }
-    return { sessions, cardio, example };
-  }
-  function myLifts(ex) {
-    const real = Rank.sessionsFor(workouts, ex);
-    if (real.length || !API.isDemo()) return { lifts: real, example: false };
-    const h = API.demoSelf().history[ex];
-    return { lifts: h ? h.map((x) => x.sets) : [], example: !!h };
-  }
-  function myDates() {
-    const real = workouts.map((w) => w.date);
-    if (real.length || !API.isDemo()) return real;
-    return [...new Set(Object.values(API.demoSelf().history).flat().map((s) => s.date))];
-  }
-
-  $('#rk-info').append(icon('info', 20));
-  $('#rk-info').addEventListener('click', () => $('#rules-dlg').showModal());
-  document.querySelectorAll('#rk-mode button').forEach((b) => b.addEventListener('click', () => { rkMode = b.dataset.mode; pressSeg($('#rk-mode'), b); drawRanking(); }));
-  $('#rk-ex').addEventListener('change', () => { $('#cmp-ex').value = $('#rk-ex').value; drawRanking(); renderCompare(); });
-  $('#cmp-ex').addEventListener('change', () => { $('#rk-ex').value = $('#cmp-ex').value; drawRanking(); renderCompare(); });
-  $('#cmp-friend').addEventListener('change', () => { cmpTag = $('#cmp-friend').value; drawRanking(); renderCompare(); });
-  document.querySelectorAll('#cmp-metric button').forEach((b) => b.addEventListener('click', () => { cmpMetric = b.dataset.metric; pressSeg($('#cmp-metric'), b); renderCompare(); }));
-  $('#cmp-profile').addEventListener('click', () => { if (cmpTag) openFriend(cmpTag); });
-
-  async function renderRankingTab() {
-    rkFriends = await API.friendProfiles();
-    const names = new Set(Rank.exerciseNames(workouts));
-    rkFriends.forEach((f) => Object.keys(f.lifts).forEach((n) => names.add(n)));
-    if (API.isDemo()) Object.keys(API.demoSelf().history).forEach((n) => names.add(n));
-    const list = [...names].sort((a, b) => a.localeCompare(b, 'pt-BR'));
-    const prev = $('#rk-ex').value;
-    const opts = () => list.map((n) => el('option', { value: n, text: n }));
-    $('#rk-ex').replaceChildren(...opts()); $('#cmp-ex').replaceChildren(...opts());
-    const mine = Rank.exerciseNames(workouts)[0];
-    const pick = list.includes(prev) ? prev : list.includes('Supino reto') ? 'Supino reto' : list.includes(mine) ? mine : list[0];
-    if (pick) { $('#rk-ex').value = pick; $('#cmp-ex').value = pick; }
-    $('#cmp-friend').replaceChildren(...rkFriends.map((f) => el('option', { value: f.tag, text: f.name })));
-    if (!rkFriends.some((f) => f.tag === cmpTag)) cmpTag = rkFriends[0] ? rkFriends[0].tag : null;
-    if (cmpTag) $('#cmp-friend').value = cmpTag;
-    drawRanking();
-    renderCompare();
-  }
-  function rkRow(e, i, a, b) {
-    const left = el('div', { class: 'rk-left' }, el('span', { class: 'rk-pos' + (i === 0 ? ' p1' : i === 1 ? ' p2' : ''), text: '#' + (i + 1) }),
-      img(e.avatar, e.name, 'avatar-sm'),
-      el('div', { class: 'rk-who' }, el('div', { class: 'n', text: e.me ? 'Você' + (e.example ? ' (exemplo)' : '') : e.name }), el('div', { class: 's', text: '@' + e.tag })));
-    const right = el('div', { class: 'rk-val' }, el('div', { class: 'a', text: a }), el('div', { class: 'b', text: b }));
-    return e.me ? el('div', { class: 'rk-row me' }, left, right)
-      : el('button', { class: 'rk-row' + (e.tag === cmpTag ? ' sel' : ''), type: 'button', 'aria-label': 'Comparar com ' + e.name, onclick: () => selectFriend(e.tag) }, left, right);
-  }
-  function drawRanking() {
-    const box = $('#rk-list');
-    $('#rk-pick').hidden = false; $('#rk-ex').hidden = rkMode === 'streak';
-    const meAvatar = profile.avatar || avatarSrc(profile.display_name, PURPLE);
-    if (rkMode === 'streak') {
-      const entries = [{ me: true, name: profile.display_name, tag: profile.tag, avatar: meAvatar, info: Rank.streakInfo(myDates()) }]
-        .concat(rkFriends.map((f) => ({ me: false, name: f.name, tag: f.tag, avatar: f.avatar || avatarSrc(f.name, f.color), info: Rank.streakInfo(f.dates || []) })))
-        .sort((a, b) => b.info.streak - a.info.streak || b.info.thisWeek - a.info.thisWeek);
-      $('#rk-title').textContent = 'Ranking · Sequência';
-      $('#rk-chip').textContent = entries.length + ' atletas';
-      box.replaceChildren(...entries.map((e, i) => rkRow(e, i, e.info.streak + ' sem', 'Semana ' + e.info.thisWeek + '/' + Rank.STREAK_MIN)));
-      return;
-    }
-    const ex = $('#rk-ex').value;
-    $('#rk-title').textContent = 'Ranking' + (ex ? ' · ' + ex : '');
-    if (!ex) { $('#rk-chip').textContent = ''; box.replaceChildren(el('p', { class: 'empty', text: 'Sem exercícios para comparar. Salve um treino ou adicione amigos.' })); return; }
-    const mine = myLifts(ex);
-    const entries = [{ me: true, example: mine.example, name: profile.display_name, tag: profile.tag, avatar: meAvatar, stats: Rank.statsFromSessions(mine.lifts) }]
-      .concat(rkFriends.map((f) => ({ me: false, name: f.name, tag: f.tag, avatar: f.avatar || avatarSrc(f.name, f.color), stats: Rank.statsFromSessions(f.lifts[ex] || []) })));
-    const ranked = Rank.rank(entries, rkMode);
-    $('#rk-chip').textContent = ranked.length + ' atletas';
-    if (!ranked.length) { box.replaceChildren(el('p', { class: 'empty', text: 'Ninguém tem registro neste exercício ainda.' })); return; }
-    const rows = ranked.map((e, i) => {
-      const pts = Number(e.stats.points).toLocaleString('pt-BR') + ' pts', rm = '1RM ' + decimal(kgFmt(e.stats.best1RM)) + ' kg';
-      return rkRow(e, i, rkMode === 'points' ? pts : rm, rkMode === 'points' ? rm : pts);
-    });
-    if (!entries[0].stats) rows.push(el('p', { class: 'empty', text: 'Você ainda não tem registro neste exercício.' }));
-    box.replaceChildren(...rows);
-  }
-  function selectFriend(tag) {
-    cmpTag = tag;
-    $('#cmp-friend').value = tag;
-    drawRanking();
-    renderCompare().then(() => { const c = $('#cmp-card'); if (!c.hidden) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
-  }
-
-  function cmpRing(label, me, fr, fmtv) {
-    const d = Rank.delta(me, fr), n = d == null ? null : Math.round(d);
-    const text = n == null ? '-' : (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n) + '%';
-    const max = Math.max(me, fr) || 1;
-    return el('div', { class: 'ring-card' },
-      Charts.dual({ outer: { value: fr, max, color: BLUE }, inner: { value: me, max, color: '#A855F7' }, center: text, tone: n == null || n === 0 ? '' : n > 0 ? 'up' : 'down', ariaLabel: label + ': você ' + fmtv(me) + ', amigo ' + fmtv(fr) }),
-      el('span', { class: 'label', text: label }), el('span', { class: 'sub', text: fmtv(me) + ' vs ' + fmtv(fr) }));
-  }
-  async function renderCompare() {
-    const card = $('#cmp-card'), fr = rkFriends.find((f) => f.tag === cmpTag), ex = $('#cmp-ex').value;
-    if (!fr || !ex) { card.hidden = true; return; }
-    card.hidden = false;
-    const mine = await mySeries(ex);
-    if (fr.tag !== cmpTag || ex !== $('#cmp-ex').value) return;
-    const starts = Rank.weekStarts(5);
-    const wMe = Rank.weekly(mine.sessions, starts), wFr = Rank.weekly((fr.history && fr.history[ex]) || [], starts);
-    const pick = cmpMetric === 'volume' ? (w) => w.volume : (w) => w.maxKg;
-    const first = fr.name.split(' ')[0];
-    $('#cmp-sub').textContent = 'Você vs. @' + fr.tag + ' · ' + ex;
-    $('#cmp-bname').textContent = first;
-    $('#cmp-card .lg.a').replaceChildren(el('i'), 'Você' + (mine.example ? ' (exemplo)' : ''));
-    $('#cmp-chart').replaceChildren(Charts.compare({ labels: ['Sem 1', 'Sem 2', 'Sem 3', 'Sem 4', 'Atual'], a: wMe.map(pick), b: wFr.map(pick),
-      ariaLabel: 'Evolução semanal de ' + (cmpMetric === 'volume' ? 'volume' : 'carga máxima') + ' em ' + ex + ': você contra ' + first }));
-    const sum = (a) => a.reduce((x, y) => x + y, 0);
-    const loadMe = Math.max(0, ...wMe.map((w) => w.maxKg || 0)), loadFr = Math.max(0, ...wFr.map((w) => w.maxKg || 0));
-    const setsMe = sum(wMe.map((w) => w.sets)), setsFr = sum(wFr.map((w) => w.sets));
-    const cMe = Math.round(sum(Rank.cardioWeekly(mine.cardio, starts))), cFr = Math.round(sum(Rank.cardioWeekly(fr.cardio || [], starts)));
-    $('#cmp-rings').replaceChildren(
-      cmpRing('Carga máx.', loadMe, loadFr, (v) => decimal(kgFmt(v)) + ' kg'),
-      cmpRing('Séries', setsMe, setsFr, (v) => String(v)),
-      cmpRing('Cardio', cMe, cFr, (v) => v + ' min'));
-  }
-
-  async function renderFriends() {
-    const s = await API.listSocial();
-    const lists = $('#fr-lists');
-    if (s.error) { lists.replaceChildren(); $('#feed-list').replaceChildren(); return; }
-    const person = (u, acts) => el('div', { class: 'rk-row' },
-      el('div', { class: 'rk-left' }, img(avatarSrc(u.name, u.color), u.name, 'avatar-sm'), el('div', { class: 'rk-who' }, el('div', { class: 'n', text: u.name }), el('div', { class: 's', text: '@' + u.tag }))), acts || null);
-    const out = [];
-    if (s.incoming.length) {
-      out.push(el('h2', { text: 'Solicitações recebidas' }), ...s.incoming.map((u) => person(u, el('div', { class: 'acts' },
-        el('button', { class: 'btn btn-primary', type: 'button', 'aria-label': 'Aceitar ' + u.name, onclick: async () => { await API.respond(u.tag, true); toast('Amigo adicionado'); renderFriends(); } }, icon('check', 18)),
-        el('button', { class: 'btn', type: 'button', 'aria-label': 'Recusar ' + u.name, onclick: async () => { await API.respond(u.tag, false); renderFriends(); } }, icon('x', 18))))));
-    }
-    if (s.outgoing.length) out.push(el('h2', { text: 'Aguardando resposta' }), ...s.outgoing.map((u) => person(u, el('span', { class: 'muted', text: 'Pendente' }))));
-    out.push(el('h2', { text: 'Amigos' }));
-    if (!s.friends.length) out.push(el('p', { class: 'empty', text: 'Você ainda não tem amigos. Busque pela tag, como nome#1234.' }));
-    s.friends.forEach((u) => {
-      const rm = el('button', { class: 'btn-ghost danger', type: 'button', text: 'Remover', 'aria-label': 'Remover ' + u.name });
-      confirmTap(rm, 'Confirmar', async () => { await API.removeFriend(u.tag); renderFriends(); });
-      out.push(person(u, el('div', { class: 'acts' },
-        el('button', { class: 'btn btn-primary', type: 'button', text: 'Comparar', 'aria-label': 'Comparar com ' + u.name, onclick: () => { cmpTag = u.tag; $('[data-group="social"] [data-sub="rank"]').click(); setTimeout(() => { const c = $('#cmp-card'); if (!c.hidden) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 400); } }),
-        el('button', { class: 'btn', type: 'button', text: 'Perfil', onclick: () => openFriend(u.tag) }), rm)));
-    });
-    lists.replaceChildren(...out);
-    renderFeed();
-  }
-  async function renderFeed() {
-    const box = $('#feed-list');
-    const items = await API.friendFeed();
-    if (!items.length) { box.replaceChildren(el('p', { class: 'empty', text: 'Nenhum treino de amigos por enquanto.' })); return; }
-    box.replaceChildren(...items.slice(0, 15).map((it) => el('button', { class: 'feed', type: 'button', 'aria-label': 'Abrir perfil de ' + it.name, onclick: () => openFriend(it.tag) },
-      el('div', { class: 'feed-head' }, img(it.avatar || avatarSrc(it.name, it.color), it.name, 'avatar-sm'), el('div', {}, el('div', { class: 'n', text: it.name }), el('div', { class: 'd', text: dateTime(it.date) }))),
-      el('div', { class: 'sum', text: it.exercises.length + ' exercícios | ' + kgFmt(it.volume) + ' kg' }),
-      it.exercises.slice(0, 3).map((e) => el('div', { class: 'ln' }, el('span', { text: e.name }), el('span', { class: 'num', text: kgFmt(e.best.kg) + ' kg × ' + e.best.reps }))))));
-  }
-  $('#fr-search').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const out = $('#fr-result');
-    const r = await API.searchUser($('#fr-tag').value);
-    if (r.error === 'format') { out.replaceChildren(el('p', { class: 'err', text: 'Use o formato nome#1234.' })); return; }
-    if (r.error) { out.replaceChildren(); return; }
-    if (!r.user) { out.replaceChildren(el('p', { class: 'muted', text: 'Nenhum usuário com essa tag.' })); return; }
-    if (r.user.tag.toLowerCase() === profile.tag.toLowerCase()) { out.replaceChildren(el('p', { class: 'muted', text: 'Essa é a sua própria tag.' })); return; }
-    const u = r.user;
-    const label = { friend: 'Já é amigo', outgoing: 'Solicitação enviada', incoming: 'Quer ser seu amigo', none: null }[r.status];
-    const act = label ? el('span', { class: 'muted', text: label }) : el('button', { class: 'btn btn-primary', type: 'button', 'aria-label': 'Enviar solicitação para ' + u.name, onclick: async () => { await API.sendRequest(u.tag); toast('Solicitação enviada'); out.replaceChildren(); $('#fr-tag').value = ''; renderFriends(); } }, icon('userplus', 18), 'Adicionar');
-    out.replaceChildren(el('div', { class: 'rk-row' }, el('div', { class: 'rk-left' }, img(avatarSrc(u.name, u.color), u.name, 'avatar-sm'), el('div', { class: 'rk-who' }, el('div', { class: 'n', text: u.name }), el('div', { class: 's', text: '@' + u.tag }))), act));
-  });
-
-  /* ================= Treino: catálogo e rascunho ================= */
-  let W = loadDraft(), catalog = [];
-  function loadDraft() {
-    const d = store.get('bunker_draft', null);
-    return d && Array.isArray(d.exercises) ? d : { startedAt: null, exercises: [] };
-  }
-  const saveDraft = () => store.set('bunker_draft', W);
-  async function refreshCatalog() {
-    catalog = (await DB.getAll('exercises')).sort((a, b) => a.name.localeCompare(b.name, 'pt-BR'));
-    $('#ex-select').replaceChildren(...catalog.map((e) => el('option', { value: e.id, text: e.name })));
-  }
-  async function ensureExercise(name) {
-    if (!catalog.some((e) => e.name.toLowerCase() === name.toLowerCase())) await DB.put('exercises', { name, base: true });
-  }
-  const exerciseId = (name) => { const r = catalog.find((e) => e.name.toLowerCase() === String(name).toLowerCase()); return r ? r.id : 'x-' + String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-'); };
-
-  function addToWorkout(name) {
-    if (W.exercises.some((e) => e.name.toLowerCase() === name.toLowerCase())) return false;
-    const rec = catalog.find((e) => e.name.toLowerCase() === name.toLowerCase());
-    const range = rec && Array.isArray(rec.range) ? rec.range : [8, 12];
-    const sessions = Rank.sessionsFor(workouts, name);
-    const prev = sessions.length ? sessions[sessions.length - 1] : [];
-    const target = P.suggest(sessions, range, name);
-    const stats = Rank.statsFromSessions(sessions);
-    const n = Math.min(6, Math.max(1, prev.length || 3));
-    W.startedAt = W.startedAt || new Date().toISOString();
-    W.exercises.push({ name, range, target, prev, best1RM: stats ? stats.best1RM : 0,
-      sets: Array.from({ length: n }, () => ({ kg: target ? target.kg : 20, reps: target ? target.reps : range[0], done: false, pr: false })) });
-    return true;
-  }
-  function cycleRange(ex) {
-    const i = P.RANGES.findIndex((r) => r[0] === ex.range[0] && r[1] === ex.range[1]);
-    ex.range = P.RANGES[(i + 1) % P.RANGES.length].slice();
-    ex.target = P.suggest(Rank.sessionsFor(workouts, ex.name), ex.range, ex.name);
-    const rec = catalog.find((e) => e.name.toLowerCase() === ex.name.toLowerCase());
-    if (rec) { rec.range = ex.range; DB.put('exercises', rec); }
-    saveDraft(); renderWorkout();
-  }
-  function applyTarget(ex) {
-    if (!ex.target) return;
-    ex.sets.forEach((s) => { if (!s.done) { s.kg = ex.target.kg; s.reps = ex.target.reps; } });
-    saveDraft(); renderWorkout(); toast('Meta aplicada às séries pendentes');
-  }
-  function toggleDone(ex, s) {
-    s.done = !s.done;
-    if (s.done) {
-      s.pr = ex.best1RM > 0 && Rank.est1RM(s.kg, s.reps) > ex.best1RM;
-      if (s.pr) toast('Novo recorde de 1RM estimado');
-      if (autoRest) startRest(restSec);
-    } else s.pr = false;
-    saveDraft(); renderWorkout();
-  }
-
-  function stepper(unit, value, step, min, max, onSet) {
-    const input = el('input', { type: 'number', inputmode: 'decimal', step: String(step), min: String(min), max: String(max), value: String(value), 'aria-label': unit === 'kg' ? 'Carga em kg' : 'Repetições' });
-    const clamp = (v) => Math.min(max, Math.max(min, v));
-    input.addEventListener('change', () => { const v = parseFloat(input.value.replace(',', '.')); onSet(isNaN(v) ? min : clamp(v)); });
-    const sign = (n) => (n > 0 ? '+' : '−') + kgFmt(Math.abs(n));
-    return el('div', { class: 'step' },
-      el('button', { class: 'btn', type: 'button', 'aria-label': 'Diminuir ' + unit, onclick: () => onSet(clamp(value - step)), text: sign(-step) }),
-      el('div', { class: 'val' }, input, el('span', { text: unit })),
-      el('button', { class: 'btn', type: 'button', 'aria-label': 'Aumentar ' + unit, onclick: () => onSet(clamp(value + step)), text: sign(step) }));
-  }
-  function renderWorkout() {
-    $('#workout-list').replaceChildren(...W.exercises.map((ex, ei) => {
-      const range = ex.range || [8, 12], prev = ex.prev || [], t = ex.target;
-      const meta = el('div', { class: 'ex-meta' },
-        t ? el('button', { class: 'target', type: 'button', 'aria-label': 'Aplicar meta às séries pendentes', onclick: () => applyTarget(ex) },
-              el('span', { class: 'num', text: 'Meta ' + kgFmt(t.kg) + ' kg × ' + t.reps }), el('span', { class: 'tag' + (t.kind === 'hold' ? ' tag-hold' : ''), text: t.tag }))
-          : el('span', { class: 'nohist', text: 'Sem histórico: defina a primeira marca' }),
-        el('button', { class: 'chip sm', type: 'button', 'aria-label': 'Faixa de repetições ' + range[0] + ' a ' + range[1] + '. Toque para alternar', text: range[0] + '–' + range[1], onclick: () => { ex.range = range; cycleRange(ex); } }));
-      const sets = ex.sets.map((s, si) => el('div', { class: 'set' + (s.done ? ' done' : '') },
-        el('div', { class: 'set-top' },
-          el('span', { class: 'set-n num', text: String(si + 1).padStart(2, '0') }),
-          el('span', { class: 'prev num', text: 'Ant. ' + (prev[si] ? kgFmt(prev[si].kg) + '×' + prev[si].reps : '—') }),
-          s.pr ? el('span', { class: 'pr', text: 'Recorde' }) : null,
-          el('button', { class: 'done-btn', type: 'button', 'aria-pressed': String(s.done), 'aria-label': 'Série ' + (si + 1) + ' concluída', onclick: () => toggleDone(ex, s) }, icon('check', 22))),
-        el('div', { class: 'steppers' },
-          stepper('kg', s.kg, 2.5, 0, Rank.MAX_KG, (v) => { s.kg = v; saveDraft(); renderWorkout(); }),
-          stepper('reps', s.reps, 1, 0, Rank.MAX_REPS, (v) => { s.reps = Math.round(v); saveDraft(); renderWorkout(); }))));
-      return el('div', { class: 'ex' },
-        el('div', { class: 'ex-head' }, el('h3', { text: ex.name }),
-          el('button', { class: 'btn-ghost', type: 'button', text: 'Remover', 'aria-label': 'Remover ' + ex.name, onclick: () => { W.exercises.splice(ei, 1); saveDraft(); renderWorkout(); } })),
-        meta, sets,
-        el('button', { class: 'btn add-set', type: 'button', text: 'Adicionar série', onclick: () => { const p = ex.sets[ex.sets.length - 1] || { kg: 20, reps: range[0] }; ex.sets.push({ kg: p.kg, reps: p.reps, done: false, pr: false }); saveDraft(); renderWorkout(); } }));
-    }));
-    let vol = 0, done = 0;
-    W.exercises.forEach((e) => e.sets.forEach((s) => { if (s.done) { vol += s.kg * s.reps; done++; } }));
-    $('#volume').textContent = kgFmt(vol) + ' kg';
-    $('#w-save').disabled = done === 0;
-  }
-  $('#ex-add').addEventListener('click', () => {
-    const ex = catalog.find((e) => e.id === $('#ex-select').value);
-    if (!ex) return;
-    if (!addToWorkout(ex.name)) return toast('Exercício já está no treino');
-    saveDraft(); renderWorkout();
-  });
-  $('#ex-create').addEventListener('click', async () => {
-    const inp = $('#ex-new'), name = inp.value.trim().replace(/\s+/g, ' ');
-    if (!name) return toast('Digite o nome do exercício');
-    let ex = catalog.find((e) => e.name.toLowerCase() === name.toLowerCase());
-    if (!ex) { ex = await DB.put('exercises', { name, base: false }); await refreshCatalog(); }
-    inp.value = ''; $('#ex-select').value = ex.id;
-    if (!addToWorkout(ex.name)) return toast('Exercício já está no treino');
-    saveDraft(); renderWorkout();
-  });
-  // Cada série concluída é gravada na store `sets`, ligada a exercise_id e data.
-  $('#w-save').addEventListener('click', async () => {
-    const exs = W.exercises.map((e) => ({ name: e.name, sets: e.sets.filter((s) => s.done && s.kg >= 0 && s.kg <= Rank.MAX_KG && s.reps > 0 && s.reps <= Rank.MAX_REPS).map((s) => ({ kg: s.kg, reps: s.reps })) })).filter((e) => e.sets.length);
-    if (!exs.length) return;
-    const volume = exs.reduce((a, e) => a + e.sets.reduce((b, s) => b + s.kg * s.reps, 0), 0);
-    const date = new Date().toISOString();
-    const w = await DB.put('workouts', { type: 'workout', date, started_at: W.startedAt, duration_s: Math.round((Date.now() - new Date(W.startedAt).getTime()) / 1000), exercises: exs, volume, sync_status: 'pending' });
-    const list = [];
-    exs.forEach((e) => { const id = exerciseId(e.name); e.sets.forEach((s, i) => list.push({ id: w.id + ':' + id + ':' + i, exercise_id: id, exercise_name: e.name, workout_id: w.id, date, set_index: i, kg: s.kg, reps: s.reps })); });
-    await DB.addSets(list);
-    W = { startedAt: null, exercises: [] };
-    saveDraft(); renderWorkout(); await loadData(); updateBadge();
-    toast('Treino salvo');
-    if (session) Sync.pushAll();
-  });
-  confirmTap($('#w-discard'), 'Confirmar descarte', () => { W = { startedAt: null, exercises: [] }; saveDraft(); renderWorkout(); });
-
-  /* ================= Treino: montar sessão por equipamento ================= */
-  const genEquip = new Set(P.EQUIP), genMuscle = new Set();
-  $('#gen-open').append(icon('bolt', 18), 'Montar treino');
-  function genChips(host, list, selected) {
-    host.replaceChildren(...list.map((n) => el('button', { class: 'chip', type: 'button', 'aria-pressed': String(selected.has(n)), text: n, onclick: (ev) => {
-      if (selected.has(n)) selected.delete(n); else selected.add(n);
-      ev.currentTarget.setAttribute('aria-pressed', String(selected.has(n)));
-    } })));
-  }
-  $('#gen-open').addEventListener('click', () => {
-    genChips($('#gen-equip'), P.EQUIP, genEquip);
-    genChips($('#gen-muscle'), P.MUSCLES, genMuscle);
-    $('#gen-hint').textContent = 'Sem foco marcado, a sessão cobre o corpo todo. Exercícios treinados há mais tempo entram primeiro.';
-    $('#gen-dlg').showModal();
-  });
-  $('#gen-go').addEventListener('click', async () => {
-    if (!genEquip.size) { $('#gen-hint').textContent = 'Marque ao menos um equipamento.'; return; }
-    const last = {};
-    workouts.forEach((w) => { const t = new Date(w.date).getTime(); w.exercises.forEach((e) => { last[e.name] = Math.max(last[e.name] || 0, t); }); });
-    const names = P.generate([...genEquip], [...genMuscle], last);
-    if (!names.length) { $('#gen-hint').textContent = 'Nenhum exercício para essa combinação. Marque mais equipamentos.'; return; }
-    for (const n of names) await ensureExercise(n);
-    await refreshCatalog();
-    const added = names.filter((n) => addToWorkout(n)).length;
-    saveDraft(); renderWorkout();
-    $('#gen-dlg').close();
-    toast(added ? added + ' exercícios adicionados' : 'Esses exercícios já estão no treino');
-  });
-
-  /* ================= Descanso (dock recolhível) ================= */
-  const dock = $('#dock');
-  let rest = null, restSec = Number(store.get('bunker_rest', 90)) || 90, autoRest = store.get('bunker_auto', true) !== false, dockOpen = false;
-  $('#dock-chev').append(icon('chevron', 20));
-  function updateDock() {
-    const on = curTab === 'treino' && !$('#sub-sessao').hidden;
-    dock.hidden = !on;
-    document.body.classList.toggle('has-dock', on);
-    document.body.classList.toggle('dock-open', on && dockOpen);
-  }
-  function setDockOpen(o) {
-    dockOpen = o; dock.dataset.open = String(o);
-    $('#dock-bar').setAttribute('aria-expanded', String(o)); $('#dock-panel').hidden = !o;
-    updateDock();
-  }
-  $('#dock-bar').addEventListener('click', () => setDockOpen(!dockOpen));
-  function dockUI(phase, alert, text) {
-    dock.dataset.phase = phase; dock.dataset.alert = String(alert);
-    $('#dock-time').textContent = text; $('#dock-stop').disabled = phase === 'idle';
-  }
-  function startRest(sec) {
-    if (rest) rest.stop();
-    restSec = sec; store.set('bunker_rest', sec);
-    rest = new Engine({
-      phases: [{ type: 'rest', label: 'Descanso', ms: sec * 1000, alert: true }],
-      onTick: (t) => dockUI('rest', t.alert, fmt(t.remaining)),
-      onDone: () => { dockUI('idle', false, '00:00'); rest = null; toast('Descanso concluído'); }
-    });
-    rest.start();
-  }
-  const stopRest = () => { if (rest) rest.stop(); rest = null; dockUI('idle', false, '00:00'); };
-  document.querySelectorAll('[data-rest]').forEach((b) => b.addEventListener('click', () => startRest(parseInt(b.dataset.rest, 10))));
-  $('#dock-stop').addEventListener('click', stopRest);
-  const autoBtn = $('#dock-auto');
-  autoBtn.setAttribute('aria-pressed', String(autoRest));
-  autoBtn.addEventListener('click', () => { autoRest = !autoRest; store.set('bunker_auto', autoRest); autoBtn.setAttribute('aria-pressed', String(autoRest)); });
-
-  /* ================= Treino: desempenho (gráficos) ================= */
-  $('#pf-ex').addEventListener('change', drawPerformance);
-  document.querySelectorAll('#pf-metric button').forEach((b) => b.addEventListener('click', () => { pfMetric = b.dataset.metric; pressSeg($('#pf-metric'), b); drawPerformance(); }));
-
-  function renderPerformance() {
-    const names = Rank.exerciseNames(workouts).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-    const sel = $('#pf-ex'), prev = sel.value;
-    sel.replaceChildren(...names.map((n) => el('option', { value: n, text: n })));
-    if (names.includes(prev)) sel.value = prev;
-    drawPerformance();
-    drawWeekRings();
-  }
-  async function sessionsOf(name) {
-    const rec = catalog.find((e) => e.name === name);
-    const rows = rec ? await DB.setsFor(rec.id) : [];
-    const by = new Map();
-    rows.forEach((r) => { if (!by.has(r.workout_id)) by.set(r.workout_id, { date: r.date, sets: [] }); by.get(r.workout_id).sets.push({ kg: r.kg, reps: r.reps }); });
-    return [...by.values()];
-  }
-  const deltaTip = (cur, prev) => {
-    const d = Rank.delta(cur, prev);
-    if (d == null) return { text: 'Primeira sessão' };
-    return { text: (d > 0 ? '+' : d < 0 ? '−' : '') + decimal(Math.abs(d)) + '% vs sessão anterior', tone: d > 0 ? 'up' : d < 0 ? 'down' : '' };
-  };
-  async function drawPerformance() {
-    const box = $('#pf-chart'), name = $('#pf-ex').value;
-    $('#pf-ex').hidden = pfMetric === 'cardio' || !name;
-    let points = [], title = '', sub = '', value = '';
-    if (pfMetric === 'cardio') {
-      const rs = rounds.slice().sort((a, b) => (a.date < b.date ? -1 : 1)).map((r) => ({ r, m: Rank.cardioMinutes(r) })).filter((x) => x.m > 0).slice(-20);
-      title = 'Cardio / Rounds'; sub = 'Minutos de ação por sessão';
-      points = rs.map((x, i) => ({ label: shortDate(x.r.date), value: x.m, aria: shortDate(x.r.date) + ': ' + x.m + ' minutos',
-        tip: [dateTime(x.r.date), decimal(x.m) + ' min | ' + x.r.completed_rounds + '/' + x.r.rounds + ' rounds', deltaTip(x.m, i ? rs[i - 1].m : 0)] }));
-      if (points.length) value = decimal(points[points.length - 1].value) + ' min';
-    } else if (!name) {
-      box.replaceChildren(el('p', { class: 'empty', text: 'Salve treinos para ver a evolução por exercício.' }));
-      $('#pf-title').textContent = 'Desempenho'; $('#pf-sub').textContent = ''; $('#pf-value').textContent = '';
-      return;
-    } else {
-      const ms = Rank.sessionMetrics(await sessionsOf(name)).slice(-20);
-      if (name !== $('#pf-ex').value) return;
-      if (pfMetric === 'load') {
-        title = 'Carga máxima'; sub = name;
-        points = ms.map((m, i) => ({ label: shortDate(m.date), value: m.maxKg, aria: shortDate(m.date) + ': ' + m.maxKg + ' kg',
-          tip: [dateTime(m.date), 'Carga ' + decimal(m.maxKg) + ' kg × ' + m.repsAtMax + ' reps', deltaTip(m.maxKg, i ? ms[i - 1].maxKg : 0)] }));
-        if (points.length) value = decimal(points[points.length - 1].value) + ' kg';
+      const isCyan = target.dataset.navAccent === 'cyan';
+      if (nav) nav.dataset.accent = isCyan ? 'cyan' : 'purple';
+      if (isCyan) {
+        pill.style.backgroundColor = 'rgba(56, 189, 248, 0.20)';
+        pill.style.borderColor = 'rgba(56, 189, 248, 0.45)';
+        pill.style.boxShadow = 'inset 0 1px 0 rgba(255,255,255,0.25), 0 0 16px rgba(56,189,248,0.34)';
       } else {
-        title = 'Séries / Volume total'; sub = name;
-        points = ms.map((m, i) => ({ label: shortDate(m.date), value: m.volume, aria: shortDate(m.date) + ': ' + m.volume + ' kg de volume',
-          tip: [dateTime(m.date), m.sets + ' séries | ' + Number(m.volume).toLocaleString('pt-BR') + ' kg', deltaTip(m.volume, i ? ms[i - 1].volume : 0)] }));
-        if (points.length) value = Number(points[points.length - 1].value).toLocaleString('pt-BR') + ' kg';
+        pill.style.backgroundColor = 'rgba(139, 92, 246, 0.22)';
+        pill.style.borderColor = 'rgba(139, 92, 246, 0.45)';
+        pill.style.boxShadow = 'inset 0 1px 0 rgba(255,255,255,0.25), 0 0 16px rgba(168,85,247,0.36)';
       }
     }
-    $('#pf-title').textContent = title; $('#pf-sub').textContent = sub; $('#pf-value').textContent = value;
-    box.replaceChildren(Charts.area({ points, ariaLabel: title + (sub ? ' de ' + sub : '') + '. Toque em um ponto para ver os detalhes.' }));
-  }
 
-  function drawWeekRings() {
-    const ws = Rank.weekSummary(workouts, rounds), goal = store.get('bunker_goal', 40);
-    const dot = (color, name, v) => { const i = el('i'); i.style.background = color; return el('span', {}, i, el('em', { text: name }), el('b', { text: v })); };
-    const total = ws.strength + ws.cardio;
-    const card1 = el('div', { class: 'ring-card' }, el('span', { class: 'label', text: 'Força vs Cardio' }),
-      Charts.donut({ size: 'lg', segments: [{ value: ws.strength, color: PURPLE }, { value: ws.cardio, color: BLUE }], center: total ? Math.round((ws.strength / total) * 100) + '%' : '0%', ariaLabel: 'Esta semana: ' + ws.strength + ' minutos de força e ' + ws.cardio + ' de cardio' }),
-      el('div', { class: 'ring-legend' }, dot(PURPLE, 'Força', ws.strength + ' min'), dot(BLUE, 'Cardio', ws.cardio + ' min')));
-    const entries = Object.entries(ws.by).sort((a, b) => b[1] - a[1]);
-    const top = entries.slice(0, 4), others = entries.slice(4).reduce((a, [, n]) => a + n, 0);
-    const segs = top.map(([n, v], i) => ({ name: n, value: v, color: RING_COLORS[i] }));
-    if (others) segs.push({ name: 'Outros', value: others, color: RING_COLORS[4] });
-    const pct = Math.round((ws.sets / goal) * 100);
-    const goalBtn = el('button', { class: 'chip sm', type: 'button', 'aria-label': 'Meta semanal de ' + goal + ' séries. Toque para alterar', text: 'Meta ' + goal, onclick: () => { const g = [20, 30, 40, 50, 60]; store.set('bunker_goal', g[(g.indexOf(goal) + 1) % g.length] || 40); drawWeekRings(); } });
-    const card2 = el('div', { class: 'ring-card' }, el('span', { class: 'label', text: 'Séries da semana' }),
-      Charts.donut({ size: 'lg', segments: segs, center: pct + '%', tone: pct >= 100 ? 'up' : '', ariaLabel: ws.sets + ' séries concluídas, ' + pct + '% da meta semanal' }),
-      el('div', { class: 'ring-legend' }, segs.length ? segs.map((s) => dot(s.color, s.name, String(s.value))) : [el('span', {}, el('em', { text: 'Nenhuma série esta semana' }))]),
-      goalBtn);
-    $('#pf-rings').replaceChildren(card1, card2);
-  }
+    function collapse() {
+      if (!nav) return;
+      nav.classList.add('is-collapsed');
+      if (wakeZone) wakeZone.classList.add('active');
+    }
 
-  /* ================= Rounds / Cardio ================= */
-  const PRESETS = [
-    { name: '3×2m Boxe', rounds: 3, work: 120, rest: 60 },
-    { name: '3×3m Pro', rounds: 3, work: 180, rest: 60 },
-    { name: '30s/30s Saco', rounds: 10, work: 30, rest: 30 }
-  ];
-  let cfg = PRESETS[0], eng = null, sess = null;
-  const rc = $('#r-card');
-  function rUI(phase, alert, label, time, prog, round) {
-    rc.dataset.phase = phase; rc.dataset.alert = String(alert);
-    $('#r-label').textContent = label; $('#r-time').textContent = time;
-    $('#r-bar').style.width = (prog * 100).toFixed(1) + '%';
-    $('#r-round').textContent = round;
-  }
-  function setCfg(c) {
-    cfg = c;
-    $('#c-rounds').value = c.rounds; $('#c-work').value = c.work; $('#c-rest').value = c.rest;
-    document.querySelectorAll('#presets .btn').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.name === c.name)));
-    $('#r-summary').textContent = c.rounds + ' rounds de ' + fmt(c.work * 1000) + ', descanso ' + fmt(c.rest * 1000);
-    rUI('idle', false, 'Pronto', fmt(c.work * 1000), 0, '');
-  }
-  $('#presets').replaceChildren(...PRESETS.map((p) => el('button', { class: 'btn', type: 'button', 'data-name': p.name, 'aria-pressed': 'false', text: p.name, onclick: () => setCfg(p) })));
-  $('#c-apply').addEventListener('click', () => {
-    const num = (id, d, lo, hi) => Math.min(hi, Math.max(lo, parseInt($(id).value, 10) || d));
-    setCfg({ name: 'Personalizado', rounds: num('#c-rounds', 3, 1, 99), work: num('#c-work', 120, 5, 3600), rest: num('#c-rest', 60, 0, 3600) });
-  });
-  function lock(on) { $('#r-config').disabled = on; $('#r-stop').disabled = !on; }
-  async function endSession(finished) {
-    if (eng) eng.stop();
-    const s = sess; eng = null; sess = null;
-    $('#r-main').textContent = 'Iniciar';
-    lock(false); setCfg(cfg);
-    if (!s) return;
-    if (finished) s.completed = cfg.rounds;
-    if (s.completed > 0) {
-      const rec = { type: 'rounds', exercise_id: DB.CARDIO_ID, date: s.start, preset: cfg.name, rounds: cfg.rounds, work_s: cfg.work, rest_s: cfg.rest, completed_rounds: s.completed, finished: !!finished, duration_s: Math.round((Date.now() - new Date(s.start).getTime()) / 1000), sync_status: 'pending' };
-      rec.minutes = Rank.cardioMinutes(rec);
-      await DB.put('rounds', rec);
-      await loadData(); updateBadge();
-      toast(finished ? 'Sessão concluída e salva' : 'Sessão salva');
-    } else toast('Sessão descartada (nenhum round concluído)');
-  }
-  $('#r-main').addEventListener('click', () => {
-    Sound.init();
-    const btn = $('#r-main');
-    if (!eng) {
-      sess = { start: new Date().toISOString(), completed: 0, lastType: null };
-      eng = new Engine({
-        phases: roundPhases(cfg),
-        onPhase: (p) => {
-          if (sess.lastType === 'work') sess.completed++;
-          sess.lastType = p.type;
-          $('#r-label').textContent = p.label;
-          $('#r-round').textContent = (p.type === 'work' ? 'Ação ' : 'Descanso ') + fmt(p.ms);
-        },
-        onTick: (t) => rUI(t.phase.type, t.alert, t.phase.label, fmt(t.remaining), t.progress, $('#r-round').textContent),
-        onDone: () => { rUI('idle', false, 'Concluído', '00:00', 1, ''); endSession(true); }
+    function resetIdleTimer() {
+      clearTimeout(collapseTimer);
+      collapseTimer = setTimeout(collapse, 10000);
+    }
+
+    function expand() {
+      if (!nav) return;
+      const wasCollapsed = nav.classList.contains('is-collapsed');
+      nav.classList.remove('is-collapsed');
+      if (wakeZone) wakeZone.classList.remove('active');
+      if (wasCollapsed) {
+        requestAnimationFrame(() => {
+          positionPill(getActiveIndex(), true);
+          setTimeout(() => positionPill(getActiveIndex(), false), 170);
+        });
+      }
+      resetIdleTimer();
+    }
+
+    function syncActiveTab(animateStretch = false) {
+      const idx = getActiveIndex();
+      btns.forEach((b, i) => {
+        b.setAttribute('aria-selected', String(i === idx));
       });
-      lock(true); btn.textContent = 'Pausar'; eng.start();
-    } else if (eng.state === 'running') { eng.pause(); btn.textContent = 'Continuar'; }
-    else if (eng.state === 'paused') { eng.resume(); btn.textContent = 'Pausar'; }
-  });
-  $('#r-stop').addEventListener('click', () => endSession(false));
+      if (nav && nav.classList.contains('is-collapsed')) {
+        expand();
+        return;
+      }
+      positionPill(idx, animateStretch);
+      if (animateStretch) {
+        setTimeout(() => positionPill(idx, false), 150);
+      }
+      resetIdleTimer();
+    }
 
-  /* ================= Histórico ================= */
-  async function renderHistory() {
-    const [ws, rs] = await Promise.all([DB.getAll('workouts'), DB.getAll('rounds')]);
-    const all = ws.concat(rs).sort((a, b) => (a.date < b.date ? 1 : -1));
-    const list = $('#hist-list');
-    if (!all.length) { list.replaceChildren(el('p', { class: 'empty', text: 'Nenhum registro ainda. Salve um treino ou conclua uma sessão de rounds para vê-lo aqui.' })); return; }
-    list.replaceChildren(...all.map((r) => {
-      const isW = r.type === 'workout';
-      const sum = isW ? r.exercises.length + ' exercícios, ' + kgFmt(r.volume) + ' kg de volume' : r.completed_rounds + '/' + r.rounds + ' rounds de ' + fmt(r.work_s * 1000) + ', descanso ' + fmt(r.rest_s * 1000);
-      const body = el('div', { class: 'body', hidden: true });
-      if (isW) r.exercises.forEach((e) => { body.append(el('h4', { text: e.name })); e.sets.forEach((s, i) => body.append(el('p', { text: (i + 1) + '. ' + kgFmt(s.kg) + ' kg × ' + s.reps }))); });
-      else body.append(el('p', { text: r.finished ? 'Sessão completa' : 'Encerrada antes do fim' }));
-      body.append(el('p', { text: 'Duração ' + fmt((r.duration_s || 0) * 1000) + '  |  Sync: ' + r.sync_status }));
-      const del = el('button', { class: 'btn-ghost danger', type: 'button', text: 'Excluir' });
-      confirmTap(del, 'Confirmar exclusão', async () => { await DB.remove(isW ? 'workouts' : 'rounds', r.id); if (isW) await DB.removeSetsOfWorkout(r.id); await loadData(); renderHistory(); updateBadge(); });
-      body.append(del);
-      const head = el('button', { type: 'button', 'aria-expanded': 'false' }, el('div', { class: 't', text: isW ? 'Treino de musculação' : 'Rounds: ' + r.preset }), el('div', { class: 'd', text: dateTime(r.date) }), el('div', { class: 'd', text: sum }));
-      head.addEventListener('click', () => { body.hidden = !body.hidden; head.setAttribute('aria-expanded', String(!body.hidden)); });
-      return el('article', { class: 'hist' }, head, body);
-    }));
+    if (nav) {
+      nav.addEventListener('click', (e) => {
+        if (nav.classList.contains('is-collapsed')) {
+          e.stopPropagation();
+          expand();
+        }
+      });
+    }
+
+    if (wakeZone) {
+      wakeZone.addEventListener('click', () => {
+        expand();
+      });
+    }
+
+    window.addEventListener('resize', () => {
+      if (nav && !nav.classList.contains('is-collapsed')) {
+        positionPill(getActiveIndex(), false);
+      }
+    });
+
+    return { syncActiveTab, expand, resetIdleTimer };
+  })();
+
+  /* ------------------------------------------------------------------------
+     Modal Helper
+     ------------------------------------------------------------------------ */
+  function openModal(titleText, buildBody) {
+    modalRoot.replaceChildren();
+    const backdrop = el('div', {
+      class: 'modal-backdrop',
+      onclick: (e) => { if (e.target === backdrop) closeModal(); }
+    });
+    const sheet = el('div', { class: 'modal-sheet', role: 'dialog', 'aria-modal': 'true' },
+      el('div', { class: 'card-header' },
+        el('h3', { class: 'card-title', text: titleText }),
+        el('button', { type: 'button', class: 'icon-btn-sm', 'aria-label': 'Fechar', onclick: closeModal }, icon('x', 16))
+      )
+    );
+    buildBody(sheet);
+    backdrop.appendChild(sheet);
+    modalRoot.appendChild(backdrop);
   }
 
-  /* ================= Boot ================= */
-  (async function init() {
+  function closeModal() {
+    modalRoot.replaceChildren();
+  }
+
+  /* ------------------------------------------------------------------------
+     Sync Status Pill
+     ------------------------------------------------------------------------ */
+  async function updateSyncUI() {
+    state.pendingCount = await Sync.pending();
+    const pill = document.getElementById('sync-pill');
+    const netLabel = document.getElementById('net-label');
+    const pendingEl = document.getElementById('pending-count');
+    if (!pill || !netLabel || !pendingEl) return;
+    if (navigator.onLine) {
+      pill.classList.remove('offline');
+      netLabel.textContent = 'Offline Ready';
+    } else {
+      pill.classList.add('offline');
+      netLabel.textContent = 'Modo Offline';
+    }
+    pendingEl.textContent = `${state.pendingCount} pend.`;
+  }
+
+  /* ------------------------------------------------------------------------
+     Data Loading & Session Helpers
+     ------------------------------------------------------------------------ */
+  async function reloadData() {
+    const [exercises, workouts, rounds, profile] = await Promise.all([
+      DB.getAll('exercises'),
+      DB.getAll('workouts'),
+      DB.getAll('rounds'),
+      DB.getProfile()
+    ]);
+    state.exercises = exercises;
+    state.workouts = workouts.sort((a, b) => new Date(b.date) - new Date(a.date));
+    state.rounds = rounds.sort((a, b) => new Date(b.date) - new Date(a.date));
+    state.profile = profile;
+
+    if (!state.activeExerciseId && exercises.length) state.activeExerciseId = exercises[0].id;
+    if (!state.chartExerciseId && exercises.length) state.chartExerciseId = exercises[0].id;
+    if (!state.rankExerciseId && exercises.length) state.rankExerciseId = exercises[0].id;
+    if (!state.compareExerciseId && exercises.length) state.compareExerciseId = exercises[0].id;
+  }
+
+  function ensureExerciseSets(ex) {
+    if (!state.sessionSets[ex.id]) {
+      const sug = Progress.suggest(ex, state.workouts);
+      state.sessionSets[ex.id] = [
+        { weight: sug.weight, reps: sug.reps, done: false },
+        { weight: sug.weight, reps: sug.reps, done: false },
+        { weight: sug.weight, reps: sug.reps, done: false }
+      ];
+    }
+    return state.sessionSets[ex.id];
+  }
+
+  function startRestTimer(seconds) {
+    clearInterval(state.restTimer);
+    state.restRemaining = seconds;
+    if (state.tab === 'workout' && state.workoutView === 'session') render();
+    state.restTimer = setInterval(() => {
+      state.restRemaining = Math.max(0, state.restRemaining - 1);
+      const badge = document.getElementById('rest-pill-text');
+      if (badge) {
+        const m = String(Math.floor(state.restRemaining / 60)).padStart(2, '0');
+        const s = String(state.restRemaining % 60).padStart(2, '0');
+        badge.textContent = `${m}:${s}`;
+      }
+      if (state.restRemaining <= 0) {
+        clearInterval(state.restTimer);
+        state.restTimer = null;
+        Timer.Sound.gong(false);
+        toast('Descanso finalizado — próxima série!');
+        if (state.tab === 'workout' && state.workoutView === 'session') render();
+      }
+    }, 1000);
+  }
+
+  function stopRestTimer() {
+    clearInterval(state.restTimer);
+    state.restTimer = null;
+    state.restRemaining = 0;
+  }
+
+  /* ------------------------------------------------------------------------
+     VIEW 1: TREINO (Sessão · Evolução · Histórico)
+     ------------------------------------------------------------------------ */
+  function renderWorkout(root) {
+    // Top Segmented Switch
+    const tabs = el('div', { class: 'seg-tabs cols-3', role: 'tablist', 'aria-label': 'Seções do treino' },
+      el('button', {
+        type: 'button', class: 'seg-btn', role: 'tab',
+        'aria-selected': String(state.workoutView === 'session'),
+        onclick: () => { state.workoutView = 'session'; render(); }
+      }, 'Sessão'),
+      el('button', {
+        type: 'button', class: 'seg-btn', role: 'tab',
+        'aria-selected': String(state.workoutView === 'charts'),
+        onclick: () => { state.workoutView = 'charts'; render(); }
+      }, 'Evolução'),
+      el('button', {
+        type: 'button', class: 'seg-btn', role: 'tab',
+        'aria-selected': String(state.workoutView === 'history'),
+        onclick: () => { state.workoutView = 'history'; render(); }
+      }, 'Histórico')
+    );
+    root.appendChild(tabs);
+
+    if (state.workoutView === 'session') renderWorkoutSession(root);
+    else if (state.workoutView === 'charts') renderWorkoutCharts(root);
+    else renderWorkoutHistory(root);
+  }
+
+  function renderWorkoutSession(root) {
+    const activeEx = state.exercises.find((e) => e.id === state.activeExerciseId) || state.exercises[0];
+    if (!activeEx) return;
+    const sets = ensureExerciseSets(activeEx);
+    const sug = Progress.suggest(activeEx, state.workouts);
+
+    // Exercise Selector Pill Bar + Add Exercise Button
+    const select = el('select', {
+      class: 'ex-pill-select',
+      'aria-label': 'Selecionar exercício',
+      onchange: (e) => { state.activeExerciseId = e.target.value; render(); }
+    },
+      state.exercises.map((ex) => {
+        const opt = el('option', { value: ex.id, text: ex.name });
+        if (ex.id === activeEx.id) opt.selected = true;
+        return opt;
+      })
+    );
+
+    const exSection = el('section', { style: 'display:flex;flex-direction:column;gap:10px;' },
+      el('div', { class: 'ex-bar-row' },
+        el('div', { class: 'ex-pill-select-wrap' },
+          icon('dumbbell', 18),
+          select,
+          el('span', { class: 'ex-pill-chevron' }, icon('chevron', 16))
+        ),
+        el('button', {
+          type: 'button',
+          class: 'icon-circle-btn',
+          'aria-label': 'Novo exercício',
+          onclick: openNewExerciseModal
+        }, icon('plus', 20))
+      ),
+      el('div', { class: 'chip-scroll' },
+        state.exercises.slice(0, 5).map((ex) =>
+          el('button', {
+            type: 'button',
+            class: 'ex-chip' + (ex.id === activeEx.id ? ' active' : ''),
+            text: ex.name,
+            onclick: () => { state.activeExerciseId = ex.id; render(); }
+          })
+        ),
+        el('button', {
+          type: 'button',
+          class: 'ex-chip build-btn',
+          text: '⚡ Montar treino',
+          onclick: openGeneratorModal
+        })
+      )
+    );
+    root.appendChild(exSection);
+
+    // Set Logger Table Card
+    const restText = `${String(Math.floor(state.restRemaining / 60)).padStart(2, '0')}:${String(state.restRemaining % 60).padStart(2, '0')}`;
+    const card = el('section', { class: 'table-card' });
+
+    const head = el('div', { class: 'table-card-head' },
+      el('div', {},
+        el('h2', { class: 'card-title', text: `Registro · ${activeEx.name}` }),
+        el('p', { class: 'card-subtitle', text: sug.reason })
+      ),
+      el('button', {
+        type: 'button',
+        class: 'rest-badge-btn' + (state.restRemaining > 0 ? ' running' : ''),
+        title: 'Cronômetro de descanso',
+        onclick: () => { state.restOpen = !state.restOpen; render(); }
+      },
+        icon('timer', 14),
+        el('span', { id: 'rest-pill-text', class: 'mono', text: restText })
+      )
+    );
+    card.appendChild(head);
+
+    if (state.restOpen || state.restRemaining > 0) {
+      card.appendChild(
+        el('div', { class: 'rest-drawer' },
+          el('span', { class: 'muted small', text: 'Descanso:' }),
+          el('div', { style: 'display:flex;gap:6px;' },
+            [60, 90, 120].map((sec) =>
+              el('button', {
+                type: 'button',
+                class: 'btn sm ghost',
+                text: `${sec}s`,
+                onclick: () => startRestTimer(sec)
+              })
+            ),
+            state.restRemaining > 0 ? el('button', {
+              type: 'button',
+              class: 'btn sm danger',
+              text: 'Zerar',
+              onclick: () => { stopRestTimer(); render(); }
+            }) : null
+          )
+        )
+      );
+    }
+
+    const stepW = activeEx.increment > 0 ? activeEx.increment : 2.5;
+    const tbody = el('tbody', {},
+      sets.map((s, idx) => {
+        const tr = el('tr', { class: s.done ? 'is-done' : '' },
+          el('td', {}, el('span', { class: 'mono muted small', text: String(idx + 1).padStart(2, '0') })),
+          el('td', {},
+            el('div', { class: 'stepper-group' },
+              el('button', {
+                type: 'button', class: 'step-btn', text: `-${stepW}`,
+                onclick: () => {
+                  s.weight = Math.max(0, +(Number(s.weight) - stepW).toFixed(2));
+                  render();
+                }
+              }),
+              el('span', { class: 'step-val', text: UI.kg(s.weight) }),
+              el('button', {
+                type: 'button', class: 'step-btn', text: `+${stepW}`,
+                onclick: () => {
+                  s.weight = +(Number(s.weight) + stepW).toFixed(2);
+                  render();
+                }
+              })
+            )
+          ),
+          el('td', {},
+            el('div', { class: 'stepper-group' },
+              el('button', {
+                type: 'button', class: 'step-btn', text: '-1',
+                onclick: () => {
+                  s.reps = Math.max(1, (Number(s.reps) || 1) - 1);
+                  render();
+                }
+              }),
+              el('span', { class: 'step-val narrow', text: String(s.reps) }),
+              el('button', {
+                type: 'button', class: 'step-btn', text: '+1',
+                onclick: () => {
+                  s.reps = (Number(s.reps) || 0) + 1;
+                  render();
+                }
+              })
+            )
+          ),
+          el('td', {},
+            el('button', {
+              type: 'button',
+              class: 'check-circle-btn' + (s.done ? ' done' : ''),
+              'aria-label': `Concluir série ${idx + 1}`,
+              onclick: () => {
+                s.done = !s.done;
+                if (s.done && !state.restRemaining) startRestTimer(60);
+                render();
+              }
+            }, icon('checkCircle', 22, s.done))
+          )
+        );
+        return tr;
+      })
+    );
+
+    const table = el('table', { class: 'set-table' },
+      el('thead', {},
+        el('tr', {},
+          el('th', { scope: 'col', text: 'Série' }),
+          el('th', { scope: 'col', class: 'center', text: 'Carga (kg)' }),
+          el('th', { scope: 'col', class: 'center', text: 'Reps' }),
+          el('th', { scope: 'col', text: 'OK' })
+        )
+      ),
+      tbody
+    );
+    card.appendChild(table);
+
+    // Add / Remove Set Row
+    card.appendChild(
+      el('div', { class: 'table-add-row' },
+        el('button', {
+          type: 'button',
+          class: 'btn sm ghost',
+          onclick: () => {
+            const last = sets[sets.length - 1] || { weight: sug.weight, reps: sug.reps };
+            sets.push({ weight: last.weight, reps: last.reps, done: false });
+            render();
+          }
+        }, icon('plus', 14), 'Adicionar série'),
+        sets.length > 1 ? el('button', {
+          type: 'button',
+          class: 'btn sm ghost',
+          text: 'Remover última',
+          onclick: () => { sets.pop(); render(); }
+        }) : el('span', { class: 'pill purple', text: sug.progress ? 'Subir carga!' : `Meta ${activeEx.minReps}–${activeEx.maxReps} reps` })
+      )
+    );
+
+    // Total Volume across all exercises in active session
+    let totalVolume = 0;
+    let totalDoneSets = 0;
+    for (const ex of state.exercises) {
+      const list = state.sessionSets[ex.id] || [];
+      for (const s of list) {
+        if (s.done) {
+          totalDoneSets++;
+          totalVolume += (Number(s.weight) || 0) * (Number(s.reps) || 0);
+        }
+      }
+    }
+
+    const footer = el('div', { class: 'volume-footer' },
+      el('div', { class: 'volume-row' },
+        el('span', { class: 'field-label', text: `Volume Total (${totalDoneSets} séries OK)` }),
+        el('span', { class: 'volume-val', text: `${Math.round(totalVolume).toLocaleString('pt-BR')} kg` })
+      ),
+      el('div', { class: 'grid-2' },
+        el('button', {
+          type: 'button',
+          class: 'btn',
+          text: 'Descartar',
+          onclick: (e) => confirmTap(e.currentTarget, 'Confirmar?', () => {
+            state.sessionSets = {};
+            stopRestTimer();
+            toast('Sessão limpa');
+            render();
+          })
+        }),
+        el('button', {
+          type: 'button',
+          class: 'btn primary',
+          text: 'Salvar treino',
+          onclick: saveCurrentWorkout
+        })
+      )
+    );
+    card.appendChild(footer);
+    root.appendChild(card);
+  }
+
+  async function saveCurrentWorkout() {
+    const byId = new Map(state.exercises.map((e) => [e.id, e]));
+    const payload = [];
+    for (const [exId, list] of Object.entries(state.sessionSets)) {
+      const doneSets = list.filter((s) => s.done && Number(s.reps) > 0).map((s) => ({
+        weight: Number(s.weight) || 0,
+        reps: Number(s.reps) || 0
+      }));
+      if (doneSets.length) {
+        const ex = byId.get(exId);
+        payload.push({ exerciseId: exId, name: ex ? ex.name : 'Exercício', sets: doneSets });
+      }
+    }
+    if (!payload.length) {
+      toast('Marque ao menos uma série concluída (OK).');
+      return;
+    }
+    await DB.saveWorkout({ exercises: payload });
+    state.sessionSets = {};
+    stopRestTimer();
+    await reloadData();
+    await updateSyncUI();
+    Sync.pushAll();
+    toast('Treino salvo offline e na fila!');
+    render();
+  }
+
+  function openNewExerciseModal() {
+    openModal('Novo exercício', (sheet) => {
+      const nameIn = el('input', { class: 'input', placeholder: 'Ex.: Supino inclinado máquina', maxlength: 48 });
+      const groupSel = el('select', { class: 'select' },
+        ['Peito', 'Costas', 'Pernas', 'Ombros', 'Braços', 'Core'].map((g) => el('option', { value: g, text: g }))
+      );
+      const eqSel = el('select', { class: 'select' },
+        ['barra', 'halter', 'cabo', 'máquina', 'peso corporal'].map((eq) => el('option', { value: eq, text: eq }))
+      );
+      const minIn = el('input', { class: 'input mono-input', type: 'number', value: '8', min: '1', max: '30' });
+      const maxIn = el('input', { class: 'input mono-input', type: 'number', value: '12', min: '1', max: '50' });
+      const incIn = el('input', { class: 'input mono-input', type: 'number', value: '2.5', step: '0.5', min: '0', max: '20' });
+
+      sheet.append(
+        el('div', { class: 'field' }, el('label', { text: 'Nome' }), nameIn),
+        el('div', { class: 'grid-2' },
+          el('div', { class: 'field' }, el('label', { text: 'Grupo' }), groupSel),
+          el('div', { class: 'field' }, el('label', { text: 'Equipamento' }), eqSel)
+        ),
+        el('div', { class: 'grid-3' },
+          el('div', { class: 'field' }, el('label', { text: 'Min reps' }), minIn),
+          el('div', { class: 'field' }, el('label', { text: 'Max reps' }), maxIn),
+          el('div', { class: 'field' }, el('label', { text: '+Carga (kg)' }), incIn)
+        ),
+        el('button', {
+          type: 'button',
+          class: 'btn primary full',
+          text: 'Criar exercício',
+          onclick: async () => {
+            const name = nameIn.value.trim();
+            if (!name) { toast('Digite o nome do exercício'); return; }
+            const ex = {
+              id: 'ex-' + Date.now(),
+              name,
+              group: groupSel.value,
+              equipment: eqSel.value,
+              minReps: Math.max(1, parseInt(minIn.value, 10) || 8),
+              maxReps: Math.max(2, parseInt(maxIn.value, 10) || 12),
+              increment: Math.max(0, parseFloat(incIn.value) || 0)
+            };
+            await DB.put('exercises', ex);
+            state.activeExerciseId = ex.id;
+            await reloadData();
+            closeModal();
+            toast('Exercício criado');
+            render();
+          }
+        })
+      );
+    });
+  }
+
+  function openGeneratorModal() {
+    openModal('Montar treino rápido', (sheet) => {
+      Object.entries(Progress.TEMPLATES).forEach(([key, tpl]) => {
+        sheet.appendChild(
+          el('button', {
+            type: 'button',
+            class: 'btn full',
+            style: 'justify-content:space-between;',
+            onclick: () => {
+              const gen = Progress.generateWorkout(key, state.exercises, state.workouts);
+              gen.exercises.forEach((item) => {
+                state.sessionSets[item.exerciseId] = item.sets;
+              });
+              if (gen.exercises[0]) state.activeExerciseId = gen.exercises[0].exerciseId;
+              closeModal();
+              toast(`${tpl.label} carregado!`);
+              render();
+            }
+          },
+            el('span', { text: tpl.label }),
+            el('span', { class: 'pill purple', text: `${tpl.ids.length} ex.` })
+          )
+        );
+      });
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Sub-view: Evolução (Performance Semanal + Area Chart + 3 Donut Rings)
+     ------------------------------------------------------------------------ */
+  function renderWorkoutCharts(root) {
+    const weekly = Rank.weeklyMetrics(state.workouts, state.rounds);
+    const activeChartEx = state.exercises.find((e) => e.id === state.chartExerciseId) || state.exercises[0];
+    const timeline = activeChartEx ? Rank.exerciseTimeline(state.workouts, activeChartEx.id) : [];
+
+    const card = el('section', { class: 'card' });
+    card.appendChild(
+      el('div', { class: 'card-header' },
+        el('div', {},
+          el('h2', { class: 'card-title', text: 'Performance Semanal' }),
+          el('p', { class: 'card-subtitle', text: 'Carga levantada, séries e rounds' })
+        ),
+        el('div', { style: 'display:flex;gap:4px;' },
+          el('span', { class: 'pill purple', text: 'Carga' }),
+          el('span', { class: 'pill cyan', text: 'Rounds' })
+        )
+      )
+    );
+
+    const exSel = el('select', {
+      class: 'select',
+      'aria-label': 'Exercício do gráfico',
+      onchange: (e) => { state.chartExerciseId = e.target.value; render(); }
+    },
+      state.exercises.map((ex) => {
+        const o = el('option', { value: ex.id, text: ex.name });
+        if (activeChartEx && ex.id === activeChartEx.id) o.selected = true;
+        return o;
+      })
+    );
+
+    const metricRow = el('div', { class: 'grid-2' },
+      exSel,
+      el('div', { class: 'seg-tabs cols-2' },
+        el('button', {
+          type: 'button', class: 'seg-btn',
+          'aria-selected': String(state.chartMetric === 'oneRM'),
+          text: '1RM (kg)',
+          onclick: () => { state.chartMetric = 'oneRM'; render(); }
+        }),
+        el('button', {
+          type: 'button', class: 'seg-btn',
+          'aria-selected': String(state.chartMetric === 'volume'),
+          text: 'Volume',
+          onclick: () => { state.chartMetric = 'volume'; render(); }
+        })
+      )
+    );
+    card.appendChild(metricRow);
+
+    const chartBox = el('div', { class: 'chart-box' });
+    const latestVal = timeline.length
+      ? (state.chartMetric === 'oneRM'
+          ? `${UI.kg(timeline[timeline.length - 1].oneRM)} kg`
+          : `${timeline[timeline.length - 1].volume.toLocaleString('pt-BR')} kg`)
+      : `${weekly.volume.toLocaleString('pt-BR')} kg`;
+
+    chartBox.appendChild(
+      el('div', { class: 'chart-head-metric' },
+        el('span', { class: 'chart-big-num', text: latestVal }),
+        el('span', { class: 'chart-delta', text: `${weekly.workouts} treinos na semana` })
+      )
+    );
+
+    const svgHolder = el('div');
+    const pts = timeline.map((p) => ({
+      label: UI.shortDate(p.date),
+      value: state.chartMetric === 'oneRM' ? p.oneRM : p.volume
+    }));
+    const roundPts = state.rounds.slice(0, pts.length || 5).reverse().map((r) => ({
+      label: UI.shortDate(r.date),
+      value: Math.round((Number(r.totalSeconds) || 0) / 60)
+    }));
+
+    Charts.lineChart(svgHolder, {
+      series: [
+        { name: 'Força', color: '#A855F7', points: pts },
+        ...(roundPts.length > 1 && pts.length > 1 ? [{ name: 'Rounds', color: '#38BDF8', points: roundPts }] : [])
+      ],
+      onPoint: (s, raw) => toast(`${s.name} (${raw.label}): ${raw.value}`)
+    });
+    chartBox.appendChild(svgHolder);
+    card.appendChild(chartBox);
+
+    // 3 Circular Donut Rings (Força %, Séries, Rounds min)
+    const donutsGrid = el('div', { class: 'grid-3' });
+    const d1 = el('div');
+    const d2 = el('div');
+    const d3 = el('div');
+
+    const strengthPct = Math.min(1, Math.max(0.12, weekly.workouts / 4));
+    const setsPct = Math.min(1, Math.max(0.1, weekly.sets / 24));
+    const cardioPct = Math.min(1, Math.max(0.1, weekly.cardioMin / 45));
+
+    Charts.donutRing(d1, {
+      pct: strengthPct,
+      color: '#A855F7',
+      valueText: `${Math.round(strengthPct * 100)}%`,
+      label: 'Força'
+    });
+    Charts.donutRing(d2, {
+      pct: setsPct,
+      color: '#8B5CF6',
+      valueText: `${weekly.sets}/24`,
+      label: 'Séries'
+    });
+    Charts.donutRing(d3, {
+      pct: cardioPct,
+      color: '#38BDF8',
+      valueText: `${weekly.cardioMin}m`,
+      label: 'Rounds'
+    });
+
+    donutsGrid.append(d1, d2, d3);
+    card.appendChild(donutsGrid);
+    root.appendChild(card);
+  }
+
+  /* ------------------------------------------------------------------------
+     Sub-view: Histórico
+     ------------------------------------------------------------------------ */
+  function renderWorkoutHistory(root) {
+    if (!state.workouts.length) {
+      root.appendChild(
+        el('section', { class: 'card' },
+          el('h2', { class: 'card-title', text: 'Histórico de Treinos' }),
+          el('p', { class: 'muted small', text: 'Nenhum treino salvo ainda. Conclua séries na aba Sessão para registrar.' })
+        )
+      );
+      return;
+    }
+
+    state.workouts.slice(0, 20).forEach((w) => {
+      let vol = 0;
+      (w.exercises || []).forEach((ex) => {
+        (ex.sets || []).forEach((s) => { vol += (Number(s.weight) || 0) * (Number(s.reps) || 0); });
+      });
+
+      root.appendChild(
+        el('section', { class: 'card' },
+          el('div', { class: 'card-header' },
+            el('div', {},
+              el('h3', { class: 'card-title', text: UI.dateTime(w.date) }),
+              el('p', { class: 'card-subtitle', text: `${(w.exercises || []).length} exercícios` })
+            ),
+            el('span', { class: 'pill purple mono', text: `${Math.round(vol).toLocaleString('pt-BR')} kg` })
+          ),
+          (w.exercises || []).map((ex) =>
+            el('div', { class: 'track-row' },
+              el('span', { style: 'font-weight:600;', text: ex.name }),
+              el('span', {
+                class: 'mono muted small',
+                text: (ex.sets || []).map((s) => `${UI.kg(s.weight)}×${s.reps}`).join(' · ')
+              })
+            )
+          )
+        )
+      );
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     VIEW 2: ROUNDS (Cronômetro Circular SVG + Segmentos + Presets)
+     ------------------------------------------------------------------------ */
+  function renderTimer(root) {
+    const cfg = state.roundCfg;
+    const summaryText = `${cfg.rounds} rounds · ${Timer.fmt(cfg.work * 1000)} / ${Timer.fmt(cfg.rest * 1000)}`;
+
+    // Presets Card
+    const presetCard = el('section', { class: 'card' },
+      el('div', { class: 'card-header' },
+        el('div', {},
+          el('h1', { class: 'card-title', text: 'Cronômetro de Rounds' }),
+          el('span', { id: 'preset-summary', class: 'mono small', style: 'color:var(--secondary);', text: summaryText })
+        )
+      ),
+      el('div', { class: 'grid-3' },
+        [
+          { key: '3x2', label: '3×2m Boxe', rounds: 3, work: 120, rest: 60 },
+          { key: '3x3', label: '3×3m Pro', rounds: 3, work: 180, rest: 60 },
+          { key: '6x30', label: '30s/30s Saco', rounds: 6, work: 30, rest: 30 }
+        ].map((p) =>
+          el('button', {
+            type: 'button',
+            class: 'preset-btn' + (state.roundPreset === p.key ? ' active' : ''),
+            text: p.label,
+            onclick: () => {
+              if (state.timerEngine) { state.timerEngine.stop(); state.timerEngine = null; }
+              state.roundPreset = p.key;
+              state.roundCfg = { rounds: p.rounds, work: p.work, rest: p.rest };
+              render();
+            }
+          })
+        )
+      )
+    );
+
+    const inRounds = el('input', { class: 'input mono-input cyan-focus', type: 'number', min: '1', max: '15', value: String(cfg.rounds) });
+    const inWork = el('input', { class: 'input mono-input cyan-focus', type: 'number', min: '10', max: '600', value: String(cfg.work) });
+    const inRest = el('input', { class: 'input mono-input cyan-focus', type: 'number', min: '0', max: '300', value: String(cfg.rest) });
+
+    presetCard.append(
+      el('div', { class: 'grid-3' },
+        el('div', { class: 'field' }, el('label', { text: 'Rounds' }), inRounds),
+        el('div', { class: 'field' }, el('label', { text: 'Ação (s)' }), inWork),
+        el('div', { class: 'field' }, el('label', { text: 'Descanso (s)' }), inRest)
+      ),
+      el('button', {
+        type: 'button',
+        class: 'btn full',
+        text: 'Usar personalizado',
+        onclick: () => {
+          if (state.timerEngine) { state.timerEngine.stop(); state.timerEngine = null; }
+          state.roundPreset = 'custom';
+          state.roundCfg = {
+            rounds: Math.max(1, Math.min(15, parseInt(inRounds.value, 10) || 3)),
+            work: Math.max(10, Math.min(600, parseInt(inWork.value, 10) || 120)),
+            rest: Math.max(0, Math.min(300, parseInt(inRest.value, 10) || 60))
+          };
+          toast('Configuração aplicada');
+          render();
+        }
+      })
+    );
+    root.appendChild(presetCard);
+
+    // Active Circular Radial Timer Card
+    const displayCard = el('section', { class: 'card cyan-glow timer-stage' });
+    const phaseBadge = el('span', { id: 'timer-phase', class: 'phase-badge' },
+      el('span', { class: 'pdot' }),
+      el('span', { id: 'timer-phase-text', text: 'Pronto' })
+    );
+    const roundCounter = el('span', {
+      id: 'round-counter',
+      class: 'mono muted small',
+      text: `Round 1 de ${cfg.rounds}`
+    });
+
+    displayCard.appendChild(
+      el('div', { class: 'timer-stage-top' }, phaseBadge, roundCounter)
+    );
+
+    // SVG Radial Ring (r=88, circumference = 552.9)
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(SVG_NS, 'svg');
+    svg.setAttribute('viewBox', '0 0 200 200');
+    svg.setAttribute('class', 'radial-timer-svg');
+
+    const bgCircle = document.createElementNS(SVG_NS, 'circle');
+    bgCircle.setAttribute('cx', '100');
+    bgCircle.setAttribute('cy', '100');
+    bgCircle.setAttribute('r', '88');
+    bgCircle.setAttribute('fill', 'none');
+    bgCircle.setAttribute('stroke', '#161622');
+    bgCircle.setAttribute('stroke-width', '10');
+
+    const progCircle = document.createElementNS(SVG_NS, 'circle');
+    progCircle.setAttribute('id', 'timer-ring');
+    progCircle.setAttribute('cx', '100');
+    progCircle.setAttribute('cy', '100');
+    progCircle.setAttribute('r', '88');
+    progCircle.setAttribute('fill', 'none');
+    progCircle.setAttribute('stroke', '#38BDF8');
+    progCircle.setAttribute('stroke-width', '10');
+    progCircle.setAttribute('stroke-linecap', 'round');
+    progCircle.setAttribute('stroke-dasharray', '553');
+    progCircle.setAttribute('stroke-dashoffset', '0');
+
+    svg.append(bgCircle, progCircle);
+
+    const timeDigits = el('span', { id: 'timer-display', class: 'timer-big-digits', text: Timer.fmt(cfg.work * 1000) });
+    const subLabel = el('span', { id: 'timer-sub-label', class: 'timer-sub-label', text: 'Ação · Boxe' });
+
+    displayCard.appendChild(
+      el('div', { class: 'radial-timer-box' },
+        svg,
+        el('div', { class: 'radial-timer-center' }, timeDigits, subLabel)
+      )
+    );
+
+    // Round Segments
+    const segBar = el('div', {
+      id: 'round-segments',
+      class: 'round-segments',
+      style: `grid-template-columns: repeat(${cfg.rounds}, 1fr);`
+    },
+      Array.from({ length: cfg.rounds }, (_, i) =>
+        el('div', { class: 'round-seg' + (i === 0 ? ' current' : ''), 'data-seg': String(i + 1) })
+      )
+    );
+    displayCard.appendChild(segBar);
+
+    // Controls
+    const engState = state.timerEngine ? state.timerEngine.state : 'idle';
+    const startBtnLabel = engState === 'running' ? 'Pausar' : engState === 'paused' ? 'Retomar' : 'Iniciar Round';
+
+    const controls = el('div', { class: 'timer-controls-grid' },
+      el('button', {
+        type: 'button',
+        class: 'btn',
+        onclick: () => {
+          if (state.timerEngine) {
+            state.timerEngine.stop();
+            state.timerEngine = null;
+          }
+          render();
+        }
+      }, icon('replay', 18), el('span', { text: 'Zerar' })),
+      el('button', {
+        type: 'button',
+        class: 'btn cyan',
+        onclick: () => toggleRoundTimer()
+      },
+        icon(engState === 'running' ? 'pause' : 'play', 18),
+        el('span', { text: startBtnLabel })
+      )
+    );
+    displayCard.appendChild(controls);
+    root.appendChild(displayCard);
+  }
+
+  function toggleRoundTimer() {
+    if (state.timerEngine && state.timerEngine.state === 'running') {
+      state.timerEngine.pause();
+      render();
+      return;
+    }
+    if (state.timerEngine && state.timerEngine.state === 'paused') {
+      state.timerEngine.resume();
+      render();
+      return;
+    }
+
+    const phases = Timer.roundPhases(state.roundCfg);
+    state.timerEngine = new Timer.Engine({
+      phases,
+      onPhase: (p) => {
+        const badge = document.getElementById('timer-phase');
+        const pText = document.getElementById('timer-phase-text');
+        const counter = document.getElementById('round-counter');
+        const sub = document.getElementById('timer-sub-label');
+        const ring = document.getElementById('timer-ring');
+        if (badge) badge.className = 'phase-badge' + (p.type === 'rest' ? ' rest' : '');
+        if (pText) pText.textContent = p.label;
+        if (counter) counter.textContent = `Round ${p.round} de ${p.totalRounds}`;
+        if (sub) sub.textContent = p.type === 'work' ? 'Ação · Boxe' : 'Descanso · Recuperação';
+        if (ring) ring.setAttribute('stroke', p.type === 'rest' ? '#A855F7' : '#38BDF8');
+
+        document.querySelectorAll('#round-segments .round-seg').forEach((seg, idx) => {
+          seg.className = 'round-seg' + (idx + 1 < p.round ? ' done' : idx + 1 === p.round ? ' current' : '');
+        });
+      },
+      onTick: ({ phase, remaining, progress, alert }) => {
+        const disp = document.getElementById('timer-display');
+        const ring = document.getElementById('timer-ring');
+        const badge = document.getElementById('timer-phase');
+        if (disp) disp.textContent = Timer.fmt(remaining);
+        if (ring) {
+          ring.setAttribute('stroke-dashoffset', String((553 * progress).toFixed(1)));
+          if (alert) ring.setAttribute('stroke', '#EF4444');
+          else ring.setAttribute('stroke', phase.type === 'rest' ? '#A855F7' : '#38BDF8');
+        }
+        if (badge) {
+          badge.className = 'phase-badge' + (alert ? ' alert' : phase.type === 'rest' ? ' rest' : '');
+        }
+      },
+      onDone: async () => {
+        const totalSeconds = state.roundCfg.rounds * (state.roundCfg.work + state.roundCfg.rest);
+        await DB.saveRound({
+          rounds: state.roundCfg.rounds,
+          workSeconds: state.roundCfg.work,
+          restSeconds: state.roundCfg.rest,
+          totalSeconds
+        });
+        state.timerEngine = null;
+        await reloadData();
+        await updateSyncUI();
+        Sync.pushAll();
+        toast('Rounds concluídos e salvos!');
+        render();
+      }
+    });
+
+    state.timerEngine.start();
+    render();
+  }
+
+  /* ------------------------------------------------------------------------
+     VIEW 3: SOCIAL (Ranking & Comparação Direta Head-to-Head)
+     ------------------------------------------------------------------------ */
+  async function loadSocialData() {
     try {
-      await DB.seed(); await refreshCatalog();
-      for (const e of P.CATALOG) await ensureExercise(e.name);
-      await refreshCatalog(); await DB.backfillSets(); await loadProfile(); await loadData();
-      await API.init(); session = API.getSession();
-      Sync.configure({ url: 'https://tymlptebtyxvesxzmwvc.supabase.co/rest/v1/', anonKey: 'sb_publishable__Gt-pkfnCV1G42lf_SHMDA_iqwICYaZ', getToken: API.getSyncToken });
-      const cb = await API.spotifyCallback();
-      if (cb && cb.ok) { const tracks = await API.spotifyTopTracks(); if (tracks.length) await saveProfile({ top_tracks: tracks, spotify: { linked: true, simulated: false } }); showTab('perfil'); toast('Spotify conectado'); }
-      else if (cb && cb.error) toast('Não foi possível conectar ao Spotify');
-    } catch (e) { toast('Armazenamento local indisponível neste navegador'); }
-    renderWorkout(); setCfg(PRESETS[0]); updateBadge(); updateDock();
-    if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => { /* sem SW: segue online */ });
-  })();
+      const res = await API.listFriends();
+      state.friends = res.friends || [];
+      state.incoming = res.incoming || [];
+      state.demoFriends = Boolean(res.demo);
+    } catch {
+      state.friends = [];
+      state.incoming = [];
+    }
+    if (!state.compareFriendId && state.friends.length) {
+      state.compareFriendId = state.friends[0].id;
+    }
+  }
+
+  function renderSocial(root) {
+    // Segmented Switch
+    root.appendChild(
+      el('div', { class: 'seg-tabs cols-2', role: 'tablist', 'aria-label': 'Visualização social' },
+        el('button', {
+          type: 'button', class: 'seg-btn', role: 'tab',
+          'aria-selected': String(state.socialView === 'rank'),
+          onclick: () => { state.socialView = 'rank'; render(); }
+        }, icon('leaderboard', 18), el('span', { text: 'Ranking' })),
+        el('button', {
+          type: 'button', class: 'seg-btn', role: 'tab',
+          'aria-selected': String(state.socialView === 'friends'),
+          onclick: () => { state.socialView = 'friends'; render(); }
+        }, icon('group', 18), el('span', { text: `Amigos (${state.friends.length})` }))
+      )
+    );
+
+    if (state.socialView === 'friends') {
+      renderSocialFriends(root);
+      return;
+    }
+
+    const activeEx = state.exercises.find((e) => e.id === state.rankExerciseId) || state.exercises[0];
+    if (!activeEx) return;
+
+    const myScore = Rank.scoreExercise(state.workouts, state.rounds, activeEx.id);
+    const entries = [
+      {
+        id: 'me',
+        name: 'Você',
+        tag: state.profile.tag,
+        avatar: state.profile.avatar,
+        color: '#A855F7',
+        isMe: true,
+        ...myScore
+      },
+      ...state.friends.map((f) => ({
+        id: f.id,
+        name: f.name,
+        tag: f.tag,
+        avatar: f.avatar,
+        color: f.color || '#38BDF8',
+        isMe: false,
+        ...Rank.scoreExercise(f.workouts || [], f.rounds || [], activeEx.id)
+      }))
+    ];
+
+    const ranked = Rank.rank(entries, state.rankCriterion);
+
+    // Leaderboard Card
+    const lbCard = el('section', { class: 'card' },
+      el('div', { class: 'card-header' },
+        el('div', {},
+          el('h1', { class: 'card-title', text: `Ranking · ${activeEx.name}` }),
+          el('p', { class: 'card-subtitle', text: 'Bunker Points & 1RM estimado' })
+        ),
+        el('div', { style: 'display:flex;align-items:center;gap:6px;' },
+          el('span', { class: 'pill purple mono', text: `Top ${ranked.length}` }),
+          el('button', {
+            type: 'button', class: 'icon-btn-sm', 'aria-label': 'Como funciona a pontuação',
+            onclick: () => openModal('Bunker Points & 1RM', (s) => {
+              s.append(
+                el('p', { class: 'small', text: '1RM estimado pela fórmula de Epley: Carga × (1 + Reps ÷ 30).' }),
+                el('p', { class: 'small muted', text: 'Bunker Points multiplicam seu melhor 1RM por 10 + bônus de consistência semanal (até +35%).' })
+              );
+            })
+          }, icon('info', 16))
+        )
+      ),
+      el('div', { class: 'grid-2' },
+        el('select', {
+          class: 'select',
+          'aria-label': 'Exercício do ranking',
+          onchange: (e) => { state.rankExerciseId = e.target.value; state.compareExerciseId = e.target.value; render(); }
+        }, state.exercises.map((ex) => {
+          const o = el('option', { value: ex.id, text: ex.name });
+          if (ex.id === activeEx.id) o.selected = true;
+          return o;
+        })),
+        el('select', {
+          class: 'select',
+          'aria-label': 'Critério',
+          onchange: (e) => { state.rankCriterion = e.target.value; render(); }
+        }, [
+          { v: 'points', t: 'Pontos' },
+          { v: 'oneRM', t: '1RM (kg)' },
+          { v: 'streak', t: 'Sequência' }
+        ].map((c) => {
+          const o = el('option', { value: c.v, text: c.t });
+          if (c.v === state.rankCriterion) o.selected = true;
+          return o;
+        }))
+      )
+    );
+
+    ranked.forEach((item, idx) => {
+      const avSrc = item.avatar || UI.avatarSrc(item.name, item.isMe ? '#A855F7' : '#38BDF8');
+      const row = el('div', {
+        class: 'rank-row' + (item.isMe ? ' is-me' : (item.id === state.compareFriendId ? ' is-selected' : '')),
+        onclick: () => {
+          if (!item.isMe) {
+            state.compareFriendId = item.id;
+            render();
+          }
+        }
+      },
+        el('div', { class: 'rank-left' },
+          el('span', { class: `rank-pos ${idx === 0 ? 'pos-1' : idx === 1 ? 'pos-2' : ''}`, text: `#${idx + 1}` }),
+          UI.img(avSrc, item.name, 'avatar-sm ' + (item.isMe ? 'purple' : idx === 1 ? 'cyan' : '')),
+          el('div', { style: 'min-width:0;' },
+            el('p', { style: 'margin:0;font-weight:600;', text: item.name }),
+            el('p', { class: 'mono muted small', style: 'margin:0;', text: `@${item.tag}` })
+          )
+        ),
+        el('div', { style: 'text-align:right;' },
+          el('p', { class: 'mono', style: 'margin:0;font-weight:600;', text: `${item.points.toLocaleString('pt-BR')} pts` }),
+          el('p', {
+            class: 'mono small',
+            style: `margin:0;color:${item.isMe ? 'var(--on-primary-container)' : 'var(--secondary)'};`,
+            text: `1RM ${UI.kg(item.oneRM)} kg`
+          })
+        )
+      );
+      lbCard.appendChild(row);
+    });
+    root.appendChild(lbCard);
+
+    // Head-to-Head Comparison Card
+    const friend = state.friends.find((f) => f.id === state.compareFriendId) || state.friends[0];
+    if (friend) {
+      const compEx = state.exercises.find((e) => e.id === state.compareExerciseId) || activeEx;
+      const myTl = Rank.exerciseTimeline(state.workouts, compEx.id);
+      const frTl = Rank.exerciseTimeline(friend.workouts || [], compEx.id);
+
+      const compCard = el('section', { class: 'card' },
+        el('div', { class: 'card-header' },
+          el('div', {},
+            el('h2', { class: 'card-title', text: 'Comparação Direta' }),
+            el('p', { class: 'card-subtitle', text: `Você vs. @${friend.tag}` })
+          ),
+          el('div', { style: 'display:flex;align-items:center;gap:10px;font-size:11px;font-weight:600;' },
+            el('span', { style: 'color:var(--primary-glow);' }, '● Você'),
+            el('span', { style: 'color:var(--secondary);' }, `● ${friend.name.split(' ')[0]}`)
+          )
+        ),
+        el('div', { class: 'grid-2' },
+          el('select', {
+            class: 'select',
+            'aria-label': 'Escolher amigo',
+            onchange: (e) => { state.compareFriendId = e.target.value; render(); }
+          }, state.friends.map((f) => {
+            const o = el('option', { value: f.id, text: f.name });
+            if (f.id === friend.id) o.selected = true;
+            return o;
+          })),
+          el('button', {
+            type: 'button',
+            class: 'btn ghost',
+            text: 'Ver perfil',
+            onclick: () => openFriendProfileModal(friend)
+          })
+        )
+      );
+
+      const box = el('div', { class: 'chart-box' });
+      const holder = el('div');
+      Charts.lineChart(holder, {
+        height: 112,
+        series: [
+          {
+            name: 'Você',
+            color: '#A855F7',
+            points: myTl.map((p) => ({ label: UI.shortDate(p.date), value: state.compareMetric === 'oneRM' ? p.oneRM : p.volume }))
+          },
+          {
+            name: friend.name,
+            color: '#38BDF8',
+            points: frTl.map((p) => ({ label: UI.shortDate(p.date), value: state.compareMetric === 'oneRM' ? p.oneRM : p.volume }))
+          }
+        ]
+      });
+      box.appendChild(holder);
+      compCard.appendChild(box);
+
+      // 3 Dual Concentric Donut Rings (Carga, Séries, Cardio)
+      const myWeekly = Rank.weeklyMetrics(state.workouts, state.rounds);
+      const frWeekly = Rank.weeklyMetrics(friend.workouts || [], friend.rounds || []);
+      const myBest = Rank.bestSetForExercise(state.workouts, compEx.id);
+      const frBest = Rank.bestSetForExercise(friend.workouts || [], compEx.id);
+
+      const diffPct = frBest.oneRM > 0
+        ? Math.round(((myBest.oneRM - frBest.oneRM) / frBest.oneRM) * 100)
+        : (myBest.oneRM > 0 ? 100 : 0);
+
+      const rings = el('div', { class: 'grid-3' });
+      const r1 = el('div');
+      const r2 = el('div');
+      const r3 = el('div');
+
+      Charts.dualDonutRing(r1, {
+        outerPct: Math.min(1, (frBest.oneRM || 1) / 150),
+        innerPct: Math.min(1, (myBest.oneRM || 1) / 150),
+        centerText: `${diffPct >= 0 ? '+' : ''}${diffPct}%`,
+        label: 'Carga'
+      });
+      Charts.dualDonutRing(r2, {
+        outerPct: Math.min(1, (frWeekly.sets || 1) / 24),
+        innerPct: Math.min(1, (myWeekly.sets || 1) / 24),
+        centerText: String(myWeekly.sets),
+        label: 'Séries'
+      });
+      Charts.dualDonutRing(r3, {
+        outerPct: Math.min(1, (frWeekly.cardioMin || 1) / 45),
+        innerPct: Math.min(1, (myWeekly.cardioMin || 1) / 45),
+        centerText: `${myWeekly.cardioMin}m`,
+        label: 'Cardio'
+      });
+
+      rings.append(r1, r2, r3);
+      compCard.appendChild(rings);
+      root.appendChild(compCard);
+    }
+  }
+
+  function renderSocialFriends(root) {
+    const tagInput = el('input', { class: 'input', placeholder: 'Ex.: marcus#2108' });
+    const addCard = el('section', { class: 'card' },
+      el('div', { class: 'card-header' },
+        el('div', {},
+          el('h2', { class: 'card-title', text: 'Adicionar Amigo' }),
+          el('p', { class: 'card-subtitle', text: `Sua tag: @${state.profile.tag}` })
+        ),
+        el('button', {
+          type: 'button', class: 'btn sm ghost',
+          onclick: async () => {
+            if (await UI.copyText('@' + state.profile.tag)) toast('Tag copiada!');
+          }
+        }, icon('copy', 14), 'Copiar')
+      ),
+      el('div', { style: 'display:flex;gap:8px;' },
+        tagInput,
+        el('button', {
+          type: 'button',
+          class: 'btn primary',
+          onclick: async () => {
+            try {
+              const res = await API.sendFriendRequest(tagInput.value);
+              tagInput.value = '';
+              await loadSocialData();
+              toast(res.status === 'accepted' ? 'Amigo adicionado!' : 'Solicitação enviada!');
+              render();
+            } catch (err) {
+              toast(err.message || 'Erro ao adicionar');
+            }
+          }
+        }, icon('userplus', 18))
+      )
+    );
+    root.appendChild(addCard);
+
+    if (state.incoming.length) {
+      root.appendChild(
+        el('section', { class: 'card' },
+          el('h3', { class: 'card-title', text: 'Solicitações Pendentes' }),
+          state.incoming.map((req) =>
+            el('div', { class: 'track-row' },
+              el('span', { class: 'mono small', text: req.requester_id.slice(0, 8) }),
+              el('div', { style: 'display:flex;gap:6px;' },
+                el('button', {
+                  type: 'button', class: 'btn sm primary',
+                  onclick: async () => { await API.respondFriendRequest(req.id, true); await loadSocialData(); render(); }
+                }, icon('check', 14)),
+                el('button', {
+                  type: 'button', class: 'btn sm danger',
+                  onclick: async () => { await API.respondFriendRequest(req.id, false); await loadSocialData(); render(); }
+                }, icon('x', 14))
+              )
+            )
+          )
+        )
+      );
+    }
+
+    const listCard = el('section', { class: 'card' },
+      el('h3', { class: 'card-title', text: 'Seus Amigos' }),
+      !state.friends.length
+        ? el('p', { class: 'muted small', text: 'Nenhum amigo conectado ainda.' })
+        : state.friends.map((f) =>
+            el('div', { class: 'rank-row' },
+              el('div', { class: 'rank-left', onclick: () => openFriendProfileModal(f) },
+                UI.img(f.avatar || UI.avatarSrc(f.name, f.color || '#38BDF8'), f.name, 'avatar-sm cyan'),
+                el('div', {},
+                  el('p', { style: 'margin:0;font-weight:600;', text: f.name }),
+                  el('p', { class: 'mono muted small', style: 'margin:0;', text: `@${f.tag}` })
+                )
+              ),
+              el('button', {
+                type: 'button',
+                class: 'btn sm ghost',
+                text: 'Remover',
+                onclick: (e) => confirmTap(e.currentTarget, 'Confirmar?', async () => {
+                  await API.removeFriend(f.id);
+                  await loadSocialData();
+                  toast('Amigo removido');
+                  render();
+                })
+              })
+            )
+          )
+    );
+    root.appendChild(listCard);
+  }
+
+  function openFriendProfileModal(friend) {
+    openModal(friend.name, (sheet) => {
+      sheet.append(
+        el('div', { class: 'profile-top' },
+          UI.img(friend.avatar || UI.avatarSrc(friend.name, friend.color || '#38BDF8'), friend.name, 'avatar-lg'),
+          el('div', {},
+            el('p', { class: 'mono small', style: 'margin:0;color:var(--secondary);', text: `@${friend.tag}` }),
+            el('span', { class: 'pill purple mt-8', text: friend.goal || 'Boxe' })
+          )
+        ),
+        friend.bio ? el('p', { class: 'muted small', text: friend.bio }) : null,
+        friend.spotify && friend.spotify.title ? el('div', { class: 'spotify-hero' },
+          UI.img(friend.spotify.cover || UI.coverSrc('#38BDF8', friend.name), friend.spotify.title, 'spotify-cover'),
+          el('div', { class: 'grow' },
+            el('p', { style: 'margin:0;font-weight:600;', text: friend.spotify.title }),
+            el('p', { class: 'muted small', style: 'margin:2px 0 0;', text: friend.spotify.subtitle || 'Spotify' })
+          )
+        ) : null
+      );
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     VIEW 4: PERFIL (Identidade + Métricas + Spotify + Conta)
+     ------------------------------------------------------------------------ */
+  function renderProfile(root) {
+    const p = state.profile;
+    const weekly = Rank.weeklyMetrics(state.workouts, state.rounds);
+    const totalVol = state.workouts.reduce((acc, w) => {
+      let v = 0;
+      (w.exercises || []).forEach((ex) => (ex.sets || []).forEach((s) => { v += (Number(s.weight) || 0) * (Number(s.reps) || 0); }));
+      return acc + v;
+    }, 0);
+
+    // Identity Card
+    const idCard = el('section', { class: 'card' });
+    const fileInput = el('input', {
+      type: 'file',
+      accept: 'image/png,image/jpeg,image/webp',
+      class: 'hidden',
+      onchange: async (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (!file) return;
+        const dataUrl = await sanitizeAvatarFile(file);
+        if (dataUrl) {
+          state.profile = await DB.saveProfile({ avatar: dataUrl });
+          await updateSyncUI();
+          Sync.pushAll();
+          toast('Foto atualizada!');
+          render();
+        }
+      }
+    });
+
+    const nameInput = el('input', { class: 'input', value: p.name, maxlength: 32, 'aria-label': 'Nome de exibição' });
+    const bioInput = el('textarea', { class: 'textarea', maxlength: 140, placeholder: 'Sua bio curta de treino...' }, p.bio || '');
+
+    idCard.append(
+      fileInput,
+      el('div', { class: 'profile-top' },
+        el('div', { class: 'avatar-wrap' },
+          UI.img(p.avatar || UI.avatarSrc(p.name, '#A855F7'), p.name, 'avatar-lg'),
+          el('button', {
+            type: 'button', class: 'avatar-cam-btn', 'aria-label': 'Alterar foto',
+            onclick: () => fileInput.click()
+          }, icon('camera', 13))
+        ),
+        el('div', { class: 'grow' },
+          nameInput,
+          el('button', {
+            type: 'button',
+            class: 'pill purple mt-8',
+            style: 'cursor:pointer;',
+            onclick: async () => {
+              if (await UI.copyText('@' + p.tag)) toast('Tag copiada: @' + p.tag);
+            }
+          }, el('span', { class: 'mono', text: p.tag }), icon('copy', 12))
+        )
+      ),
+      bioInput,
+      el('div', { class: 'field' },
+        el('span', { class: 'field-label', text: 'Foco Principal' }),
+        el('div', { class: 'focus-pills' },
+          ['Hipertrofia', 'Força', 'Boxe', 'Condicionamento'].map((goal) =>
+            el('button', {
+              type: 'button',
+              class: 'focus-pill' + (p.goal === goal ? ' active' : ''),
+              text: goal,
+              onclick: async () => {
+                state.profile = await DB.saveProfile({ goal });
+                render();
+              }
+            })
+          )
+        )
+      ),
+      el('button', {
+        type: 'button',
+        class: 'btn primary full',
+        text: 'Salvar perfil',
+        onclick: async () => {
+          const cleanName = nameInput.value.trim() || 'Atleta';
+          const cleanBio = bioInput.value.trim().slice(0, 140);
+          state.profile = await DB.saveProfile({ name: cleanName, bio: cleanBio });
+          await updateSyncUI();
+          Sync.pushAll();
+          toast('Perfil salvo!');
+          render();
+        }
+      })
+    );
+    root.appendChild(idCard);
+
+    // 3 Key Stat Cards (Treinos, Volume, Sequência)
+    root.appendChild(
+      el('section', { class: 'grid-3' },
+        el('div', { class: 'stat-tile' },
+          el('span', { class: 'field-label', text: 'Treinos' }),
+          el('span', { class: 'stat-tile-num', text: String(state.workouts.length) })
+        ),
+        el('div', { class: 'stat-tile' },
+          el('span', { class: 'field-label', text: 'Volume' }),
+          el('span', { class: 'stat-tile-num purple', text: UI.tons(totalVol) })
+        ),
+        el('div', { class: 'stat-tile cyan' },
+          el('span', { class: 'field-label', text: 'Sequência' }),
+          el('span', { class: 'stat-tile-num cyan', text: `${weekly.streak} sem` })
+        )
+      )
+    );
+
+    // Spotify Integration Widget
+    const sp = p.spotify || {};
+    const tracks = Array.isArray(sp.tracks) ? sp.tracks : [];
+    const spUrlIn = el('input', { class: 'input', placeholder: 'Cole link open.spotify.com/playlist/...', value: sp.url || '' });
+
+    const spCard = el('section', { class: 'card' },
+      el('div', { class: 'card-header' },
+        el('div', { style: 'display:flex;align-items:center;gap:8px;' },
+          el('span', { style: 'width:9px;height:9px;border-radius:50%;background:var(--success);display:inline-block;' }),
+          el('span', { class: 'field-label', text: 'Spotify · Playlist Ativa' })
+        ),
+        el('span', { style: 'color:var(--success);' }, icon('eq', 18))
+      ),
+      el('div', { class: 'spotify-hero' },
+        UI.img(sp.cover || UI.coverSrc('#8B5CF6', sp.title), sp.title || 'Playlist', 'spotify-cover'),
+        el('div', { class: 'grow' },
+          el('p', { style: 'margin:0;font-weight:600;', text: sp.title || 'Bunker Heavy Bag Mix' }),
+          el('p', { class: 'muted small', style: 'margin:2px 0 0;', text: sp.subtitle || '142 BPM · Treino & Boxe' })
+        ),
+        sp.url ? el('a', {
+          href: sp.url,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          class: 'icon-circle-btn',
+          'aria-label': 'Abrir no Spotify'
+        }, icon('play', 18)) : null
+      ),
+      tracks.length ? el('div', { style: 'display:flex;flex-direction:column;gap:6px;' },
+        tracks.slice(0, 3).map((t, idx) =>
+          el('div', { class: 'track-row' },
+            el('div', { class: 'track-left' },
+              el('span', { class: `track-num t${idx + 1}`, text: String(idx + 1).padStart(2, '0') }),
+              el('div', {},
+                el('p', { style: 'margin:0;font-weight:600;', text: t.name }),
+                el('p', { class: 'muted small', style: 'margin:0;', text: t.artist })
+              )
+            ),
+            el('span', { class: 'mono muted small', text: t.duration || '' })
+          )
+        )
+      ) : null,
+      el('div', { style: 'display:flex;gap:8px;' },
+        spUrlIn,
+        el('button', {
+          type: 'button',
+          class: 'btn',
+          text: 'Vincular',
+          onclick: async () => {
+            const parsed = API.parseSpotifyUrl(spUrlIn.value);
+            if (!parsed) { toast('Cole um link válido do open.spotify.com'); return; }
+            try {
+              const meta = await API.fetchSpotifyOEmbed(parsed);
+              state.profile = await DB.saveProfile({ spotify: { ...sp, ...meta } });
+              await updateSyncUI();
+              Sync.pushAll();
+              toast('Playlist vinculada!');
+              render();
+            } catch (err) {
+              toast(err.message);
+            }
+          }
+        })
+      ),
+      API.getSpotifyToken()
+        ? el('div', { class: 'grid-2' },
+            el('button', {
+              type: 'button', class: 'btn primary', text: 'Atualizar Top 3',
+              onclick: async () => {
+                try {
+                  const top = await API.fetchSpotifyTopTracks();
+                  state.profile = await DB.saveProfile({ spotify: top });
+                  render();
+                  toast('Top 3 atualizado!');
+                } catch (err) { toast(err.message); render(); }
+              }
+            }),
+            el('button', {
+              type: 'button', class: 'btn ghost', text: 'Desconectar',
+              onclick: () => { API.disconnectSpotify(); render(); }
+            })
+          )
+        : el('button', {
+            type: 'button', class: 'btn full', text: 'Conectar conta Spotify',
+            onclick: () => API.connectSpotify()
+          })
+    );
+    root.appendChild(spCard);
+
+    // Cloud Sync Account Card
+    const session = API.getSession();
+    const accCard = el('section', { class: 'card' },
+      el('h3', { class: 'card-title', text: 'Sincronização na Nuvem' }),
+      session && session.user
+        ? el('div', { style: 'display:flex;flex-direction:column;gap:8px;' },
+            el('p', { class: 'small muted', style: 'margin:0;', text: `Conectado como ${session.user.email || 'Atleta'}` }),
+            el('div', { class: 'grid-2' },
+              el('button', {
+                type: 'button', class: 'btn primary', text: 'Sincronizar agora',
+                onclick: async () => { await Sync.pushAll(); toast('Sincronização concluída!'); }
+              }),
+              el('button', {
+                type: 'button', class: 'btn danger',
+                onclick: async () => { await API.signOut(); toast('Sessão encerrada'); render(); }
+              }, icon('logout', 16), 'Sair')
+            )
+          )
+        : el('div', { style: 'display:flex;flex-direction:column;gap:8px;' },
+            el('p', { class: 'small muted', style: 'margin:0;', text: 'Seus treinos já funcionam 100% offline. Entre para sincronizar e competir com amigos.' }),
+            el('button', {
+              type: 'button', class: 'btn full',
+              onclick: () => API.signInWithGoogle()
+            }, UI.googleG(), 'Entrar com Google')
+          )
+    );
+    root.appendChild(accCard);
+  }
+
+  function sanitizeAvatarFile(file) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const image = new Image();
+        image.onload = () => {
+          const canvas = document.createElement('canvas');
+          canvas.width = 256;
+          canvas.height = 256;
+          const ctx = canvas.getContext('2d');
+          const min = Math.min(image.width, image.height);
+          const sx = (image.width - min) / 2;
+          const sy = (image.height - min) / 2;
+          ctx.drawImage(image, sx, sy, min, min, 0, 0, 256, 256);
+          resolve(canvas.toDataURL('image/webp', 0.85));
+        };
+        image.onerror = () => resolve(null);
+        image.src = reader.result;
+      };
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+  }
+
+  /* ------------------------------------------------------------------------
+     Main Render Dispatcher & Boot
+     ------------------------------------------------------------------------ */
+  function render() {
+    main.replaceChildren();
+    if (state.tab === 'workout') renderWorkout(main);
+    else if (state.tab === 'timer') renderTimer(main);
+    else if (state.tab === 'social') renderSocial(main);
+    else renderProfile(main);
+  }
+
+  async function boot() {
+    await DB.seedIfEmpty();
+    await reloadData();
+
+    Sync.configure({
+      url: 'https://tymlptebtyxvesxzmwvc.supabase.co/rest/v1/',
+      anonKey: 'sb_publishable__Gt-pkfnCV1G42lf_SHMDA_iqwICYaZ',
+      getToken: () => API.getAccessToken()
+    });
+    Sync.onChange(updateSyncUI);
+
+    await API.consumeAuthCallback();
+    if (await API.consumeSpotifyCallback()) {
+      try {
+        const top = await API.fetchSpotifyTopTracks();
+        state.profile = await DB.saveProfile({ spotify: top });
+        toast('Spotify conectado!');
+      } catch {}
+    }
+
+    await loadSocialData();
+    await updateSyncUI();
+    Sync.pushAll();
+
+    // Wire Liquid Glass Bottom Nav Buttons
+    document.querySelectorAll('#liquid-nav-track .nav-btn').forEach((btn) => {
+      btn.addEventListener('click', (e) => {
+        const nav = document.getElementById('liquid-nav');
+        if (nav && nav.classList.contains('is-collapsed')) {
+          e.stopPropagation();
+          navCtrl.expand();
+          return;
+        }
+        const nextTab = btn.dataset.tab;
+        if (!nextTab || nextTab === state.tab) {
+          navCtrl.resetIdleTimer();
+          return;
+        }
+        state.tab = nextTab;
+        navCtrl.syncActiveTab(true);
+        render();
+        main.scrollTop = 0;
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      });
+    });
+
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+
+    render();
+    requestAnimationFrame(() => navCtrl.syncActiveTab(false));
+  }
+
+  boot();
 })();

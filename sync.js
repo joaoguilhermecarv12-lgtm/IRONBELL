@@ -1,63 +1,120 @@
-// Gancho de sincronização com Supabase. Sem configuração ou sem sessão, nada sai do aparelho.
-// A chave anon (pública por design) e o token do usuário nunca ficam em variáveis globais.
-const BunkerSync = (() => {
+(() => {
   'use strict';
-  const TABLES = { workouts: 'bunker_workouts', rounds: 'bunker_rounds', profile: 'bunker_profiles' };
-  let cfg = null;
-  const subOf = (jwt) => {
-    try { return JSON.parse(atob(jwt.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).sub || null; } catch (e) { return null; }
-  };
-  const listeners = [];
 
-  const api = {
-    // configure({ url: 'https://xxx.supabase.co', anonKey, getToken: async () => jwtDoUsuario | null })
-    configure(c) {
-      try {
-        const u = new URL(c.url);
-        if (u.protocol !== 'https:' || !u.hostname.endsWith('.supabase.co')) throw new Error('url');
-        cfg = { url: u.origin, key: String(c.anonKey), getToken: c.getToken };
-      } catch (e) { cfg = null; }
-    },
-    isConfigured: () => !!cfg,
-    onChange(fn) { listeners.push(fn); },
-    _emit() { listeners.forEach((f) => { try { f(); } catch (e) { /* ignora */ } }); },
+  const DB = window.BunkerDB;
+  let cfg = { url: '', anonKey: '', getToken: () => null };
+  const listeners = new Set();
 
-    async pending() {
-      let n = 0;
-      for (const s of Object.keys(TABLES)) n += (await BunkerDB.getAll(s)).filter((r) => r.sync_status === 'pending').length;
-      return n;
-    },
-    async pushStore(store, token) {
-      const rows = (await BunkerDB.getAll(store)).filter((r) => r.sync_status === 'pending');
-      if (!rows.length) return 0;
-      const uid = subOf(token);
-      if (store === 'profile' && !uid) return 0;
-      const body = rows.map((r) => {
-        const copy = Object.assign({}, r);
-        delete copy.avatar; // avatar sobe pelo Storage (ver BACKEND_CONTRACT.md), não no payload
-        return { id: store === 'profile' ? uid : r.id, date: r.date || r.updated_at || null, payload: copy };
-      });
-      const res = await fetch(cfg.url + '/rest/v1/' + TABLES[store], {
-        method: 'POST', credentials: 'omit',
-        headers: { 'Content-Type': 'application/json', apikey: cfg.key, Authorization: 'Bearer ' + token, Prefer: 'resolution=merge-duplicates,return=minimal' },
-        body: JSON.stringify(body)
-      });
-      if (!res.ok) throw new Error('sync');
-      for (const r of rows) await BunkerDB.put(store, Object.assign(r, { sync_status: 'synced' }));
-      return rows.length;
-    },
-    async pushAll() {
-      if (!cfg || !navigator.onLine) return 0;
-      let total = 0;
-      try {
-        const token = await cfg.getToken();
-        if (!token) return 0;
-        for (const s of Object.keys(TABLES)) total += await api.pushStore(s, token);
-      } catch (e) { /* silencioso: tenta de novo na próxima vez */ }
-      api._emit();
-      return total;
+  function configure(next) {
+    cfg = { ...cfg, ...next };
+  }
+
+  function onChange(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  }
+
+  function notify() {
+    listeners.forEach((fn) => { try { fn(); } catch {} });
+  }
+
+  async function pending() {
+    const [workouts, rounds, profile] = await Promise.all([
+      DB.getAll('workouts'),
+      DB.getAll('rounds'),
+      DB.getProfile()
+    ]);
+    let count = 0;
+    workouts.forEach((w) => { if (w.sync_status === 'pending') count++; });
+    rounds.forEach((r) => { if (r.sync_status === 'pending') count++; });
+    if (profile && profile.sync_status === 'pending') count++;
+    return count;
+  }
+
+  function decodeJwtSub(token) {
+    try {
+      const part = token.split('.')[1];
+      const json = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
+      return json.sub || null;
+    } catch {
+      return null;
     }
-  };
-  window.addEventListener('online', () => api.pushAll());
-  return Object.freeze(api);
+  }
+
+  async function pushAll() {
+    if (!navigator.onLine) { notify(); return; }
+    const token = cfg.getToken ? cfg.getToken() : null;
+    if (!token || !cfg.url) { notify(); return; }
+    const uid = decodeJwtSub(token);
+    if (!uid) { notify(); return; }
+
+    const headers = {
+      apikey: cfg.anonKey,
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+      Prefer: 'resolution=merge-duplicates,return=minimal'
+    };
+
+    try {
+      const workouts = await DB.getAll('workouts');
+      for (const w of workouts) {
+        if (w.sync_status !== 'pending') continue;
+        const res = await fetch(`${cfg.url}bunker_workouts`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: w.id,
+            user_id: uid,
+            date: w.date,
+            exercises: w.exercises || []
+          })
+        });
+        if (res.ok) await DB.markSynced('workouts', w.id);
+      }
+
+      const rounds = await DB.getAll('rounds');
+      for (const r of rounds) {
+        if (r.sync_status !== 'pending') continue;
+        const res = await fetch(`${cfg.url}bunker_rounds`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            id: r.id,
+            user_id: uid,
+            date: r.date,
+            rounds: r.rounds,
+            work_seconds: r.workSeconds,
+            rest_seconds: r.restSeconds,
+            total_seconds: r.totalSeconds
+          })
+        });
+        if (res.ok) await DB.markSynced('rounds', r.id);
+      }
+
+      const profile = await DB.getProfile();
+      if (profile && profile.sync_status === 'pending') {
+        const res = await fetch(`${cfg.url}bunker_profiles`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            user_id: uid,
+            name: profile.name,
+            tag: profile.tag,
+            bio: profile.bio || '',
+            goal: profile.goal || 'Hipertrofia',
+            color: profile.color || '#8B5CF6',
+            spotify: profile.spotify || {},
+            updated_at: profile.updatedAt || new Date().toISOString()
+          })
+        });
+        if (res.ok) await DB.markProfileSynced(profile.updatedAt);
+      }
+    } catch {}
+    notify();
+  }
+
+  window.addEventListener('online', () => { pushAll(); });
+  window.addEventListener('offline', () => { notify(); });
+
+  window.BunkerSync = Object.freeze({ configure, pending, onChange, pushAll });
 })();

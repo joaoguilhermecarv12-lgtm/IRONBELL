@@ -1,133 +1,221 @@
-// Helpers de DOM seguros. Todo texto dinâmico entra via textContent / nós de texto.
-const BunkerUI = (() => {
+(() => {
   'use strict';
-  const NS = 'http://www.w3.org/2000/svg';
 
-  function el(tag, attrs, ...kids) {
-    const n = document.createElement(tag);
-    for (const k in (attrs || {})) {
-      const v = attrs[k];
-      if (k === 'class') n.className = v;
-      else if (k === 'text') n.textContent = v;
-      else if (k.startsWith('on')) n.addEventListener(k.slice(2), v);
-      else if (v === true) n.setAttribute(k, '');
-      else if (v !== false && v != null) n.setAttribute(k, v);
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+
+  function el(tag, attrs, ...children) {
+    const node = document.createElement(tag);
+    if (attrs && typeof attrs === 'object') {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v === undefined || v === null || v === false) continue;
+        if (k === 'class') node.className = String(v);
+        else if (k === 'text') node.textContent = String(v);
+        else if (k === 'hidden') node.hidden = Boolean(v);
+        else if (k === 'disabled') node.disabled = Boolean(v);
+        else if (k === 'value') node.value = String(v);
+        else if (k.startsWith('on') && typeof v === 'function') {
+          node.addEventListener(k.slice(2).toLowerCase(), v);
+        } else {
+          node.setAttribute(k, v === true ? '' : String(v));
+        }
+      }
     }
-    kids.flat().forEach((c) => { if (c != null && c !== false) n.append(c); });
-    return n;
+    const append = (item) => {
+      if (item === undefined || item === null || item === false) return;
+      if (Array.isArray(item)) {
+        item.forEach(append);
+      } else if (item instanceof Node) {
+        node.appendChild(item);
+      } else {
+        node.appendChild(document.createTextNode(String(item)));
+      }
+    };
+    children.forEach(append);
+    return node;
   }
-  function svgEl(tag, attrs) {
-    const n = document.createElementNS(NS, tag);
-    for (const k in attrs) n.setAttribute(k, attrs[k]);
-    return n;
+
+  function svgEl(tag, attrs, ...children) {
+    const node = document.createElementNS(SVG_NS, tag);
+    if (attrs) {
+      for (const [k, v] of Object.entries(attrs)) {
+        if (v !== undefined && v !== null) node.setAttribute(k, String(v));
+      }
+    }
+    children.forEach((c) => { if (c instanceof Node) node.appendChild(c); });
+    return node;
   }
 
   const ICONS = {
-    copy: ['M8 8h11v11H8z', 'M5 16V5h11'],
-    camera: ['M4 8h3l2-3h6l2 3h3v11H4z', 'M12 10.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7z'],
-    music: ['M9 18V6l10-2v12', 'M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0z', 'M19 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z'],
-    play: ['M8 5v14l11-7z'],
-    external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v6H4V6h6'],
-    userplus: ['M15 19v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1', 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M19 8v6', 'M16 11h6'],
-    check: ['M5 12.5l4.5 4.5L19 7.5'],
-    x: ['M6 6l12 12', 'M18 6L6 18'],
-    trash: ['M4 7h16', 'M10 11v6', 'M14 11v6', 'M6 7l1 13h10l1-13', 'M9 7V4h6v3'],
-    info: ['M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z', 'M12 11v5', 'M12 8h.01'],
-    lock: ['M6 11h12v9H6z', 'M8 11V8a4 4 0 0 1 8 0v3'],
-    search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'M20 20l-4-4'],
-    logout: ['M10 4H5v16h5', 'M15 8l4 4-4 4', 'M19 12H9'],
-    chevron: ['M6 15l6-6 6 6'],
-    bolt: ['M13 3L5 14h6l-1 7 8-11h-6z'],
-    dumbbell: ['M6 8v8', 'M3 10v4', 'M18 8v8', 'M21 10v4', 'M6 12h12'],
-    timer: ['M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M12 9v4l2 2', 'M10 2h4'],
-    group: ['M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M2.5 20a6.5 6.5 0 0 1 13 0', 'M16 4.5a3.5 3.5 0 0 1 0 6.5', 'M18.5 14.5A6.5 6.5 0 0 1 21.5 20'],
-    person: ['M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4 21a8 8 0 0 1 16 0'],
-    leaderboard: ['M5 20V11', 'M12 20V4', 'M19 20v-7'],
-    eq: ['M5 10v4', 'M9 6v12', 'M13 9v6', 'M17 4v16', 'M21 11v2'],
-    wand: ['M4 20L15 9', 'M15 9l2-4 2 4 4 2-4 2-2 4-2-4z']
+    leaderboard: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      svgEl('rect', { x: 3, y: 11, width: 4, height: 9, rx: 1 }),
+      svgEl('rect', { x: 10, y: 5, width: 4, height: 15, rx: 1 }),
+      svgEl('rect', { x: 17, y: 8, width: 4, height: 12, rx: 1 })),
+    group: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round' },
+      svgEl('circle', { cx: 9, cy: 8, r: 3.2 }),
+      svgEl('path', { d: 'M3 19c0-3.2 2.7-5.5 6-5.5s6 2.3 6 5.5' }),
+      svgEl('circle', { cx: 17, cy: 9, r: 2.4 }),
+      svgEl('path', { d: 'M16.5 13.8c2.2.3 4 1.8 4.5 4.2' })),
+    eq: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round' },
+      svgEl('path', { d: 'M4 15V9M8 19V5M12 17V7M16 20V4M20 14v-4' })),
+    external: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      svgEl('path', { d: 'M14 4h6v6M10 14L20 4M20 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h5' })),
+    play: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'currentColor' },
+      svgEl('path', { d: 'M8 5.5v13l11-6.5z' })),
+    pause: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'currentColor' },
+      svgEl('rect', { x: 6, y: 5, width: 4, height: 14, rx: 1 }),
+      svgEl('rect', { x: 14, y: 5, width: 4, height: 14, rx: 1 })),
+    replay: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      svgEl('path', { d: 'M3 12a9 9 0 1 0 3-6.7L3 8' }),
+      svgEl('path', { d: 'M3 3v5h5' })),
+    camera: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      svgEl('path', { d: 'M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z' }),
+      svgEl('circle', { cx: 12, cy: 13, r: 4 })),
+    copy: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      svgEl('rect', { x: 9, y: 9, width: 11, height: 11, rx: 2 }),
+      svgEl('path', { d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1' })),
+    logout: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      svgEl('path', { d: 'M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9' })),
+    info: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round' },
+      svgEl('circle', { cx: 12, cy: 12, r: 9 }),
+      svgEl('path', { d: 'M12 16v-4M12 8h.01' })),
+    check: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      svgEl('path', { d: 'M5 12l5 5L20 7' })),
+    checkCircle: (s, filled) => filled
+      ? svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'currentColor' },
+          svgEl('path', { d: 'M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm-2 15l-5-5 1.41-1.41L10 14.17l7.59-7.59L19 8l-9 9z' }))
+      : svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2 },
+          svgEl('circle', { cx: 12, cy: 12, r: 9 })),
+    x: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.2, 'stroke-linecap': 'round' },
+      svgEl('path', { d: 'M18 6L6 18M6 6l12 12' })),
+    userplus: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      svgEl('circle', { cx: 9, cy: 8, r: 3.5 }),
+      svgEl('path', { d: 'M3 19c0-3.3 2.7-6 6-6s6 2.7 6 6M19 8v6M16 11h6' })),
+    plus: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2.4, 'stroke-linecap': 'round' },
+      svgEl('path', { d: 'M12 5v14M5 12h14' })),
+    dumbbell: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round' },
+      svgEl('path', { d: 'M6.5 6.5v11M17.5 6.5v11M3 9v6M21 9v6M6.5 12h11' })),
+    chevron: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' },
+      svgEl('path', { d: 'M6 9l6 6 6-6' })),
+    timer: (s) => svgEl('svg', { viewBox: '0 0 24 24', width: s, height: s, fill: 'none', stroke: 'currentColor', 'stroke-width': 2, 'stroke-linecap': 'round' },
+      svgEl('circle', { cx: 12, cy: 13, r: 8 }),
+      svgEl('path', { d: 'M12 9v4l2.5 2M9.5 2h5M12 2v3' }))
   };
-  function icon(name, size, filled) {
-    const s = svgEl('svg', { viewBox: '0 0 24 24', width: size || 20, height: size || 20, fill: filled ? 'currentColor' : 'none', stroke: 'currentColor', 'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
-    (ICONS[name] || []).forEach((d) => s.append(svgEl('path', { d })));
-    return s;
+
+  function icon(name, size = 20, filled = false) {
+    const fn = ICONS[name];
+    return fn ? fn(size, filled) : svgEl('svg', { width: size, height: size });
   }
+
   function googleG() {
-    const s = svgEl('svg', { viewBox: '0 0 48 48', width: 20, height: 20, 'aria-hidden': 'true' });
-    [['#EA4335', 'M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z'],
-      ['#4285F4', 'M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z'],
-      ['#FBBC05', 'M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z'],
-      ['#34A853', 'M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z']
-    ].forEach(([fill, d]) => s.append(svgEl('path', { fill, d })));
-    return s;
+    return svgEl('svg', { viewBox: '0 0 24 24', width: 18, height: 18 },
+      svgEl('path', { fill: '#4285F4', d: 'M23.49 12.27c0-.79-.07-1.54-.19-2.27H12v4.51h6.47c-.29 1.48-1.14 2.73-2.4 3.58v3h3.86c2.26-2.09 3.56-5.17 3.56-8.82z' }),
+      svgEl('path', { fill: '#34A853', d: 'M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.86-3c-1.08.72-2.45 1.16-4.07 1.16-3.13 0-5.78-2.11-6.73-4.96H1.29v3.09C3.26 21.3 7.31 24 12 24z' }),
+      svgEl('path', { fill: '#FBBC05', d: 'M5.27 14.29c-.25-.72-.38-1.49-.38-2.29s.14-1.57.38-2.29V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.98-3.09z' }),
+      svgEl('path', { fill: '#EA4335', d: 'M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.98 3.09c.95-2.85 3.6-4.96 6.73-4.96z' }));
   }
 
-  // Imagens geradas localmente (conteúdo confiável; o texto do usuário é reduzido a 1 caractere [A-Z0-9?]).
-  const okColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c : '#8B5CF6');
   function avatarSrc(name, color) {
-    const m = /[\p{L}\p{N}]/u.exec(String(name || ''));
-    const ch = m && /[A-Za-z0-9]/.test(m[0]) ? m[0].toUpperCase() : '?';
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#15151F"/><rect width="96" height="4" fill="' + okColor(color) + '"/><text x="48" y="63" text-anchor="middle" font-family="monospace" font-size="44" font-weight="700" fill="#F3F4F6">' + ch + '</text></svg>';
-    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    const letters = String(name || 'A').trim().slice(0, 2).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'AT';
+    const c = /^#[0-9a-fA-F]{6}$/.test(color || '') ? color : '#8B5CF6';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" rx="40" fill="#161622"/><circle cx="40" cy="40" r="37" fill="${c}" fill-opacity="0.18" stroke="${c}" stroke-width="2"/><text x="40" y="47" text-anchor="middle" fill="#F3EFF6" font-family="sans-serif" font-weight="700" font-size="26">${letters}</text></svg>`;
+    return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
   }
+
   function coverSrc(color, seed) {
-    const c = okColor(color);
-    let r = (Number(seed) || 1) * 9301 + 49297, bars = '';
-    for (let i = 0; i < 8; i++) {
-      r = (r * 9301 + 49297) % 233280;
-      const h = 20 + Math.floor((r / 233280) * 56);
-      bars += '<rect x="' + (10 + i * 10) + '" y="' + (86 - h) + '" width="6" height="' + h + '" fill="' + c + '"/>';
-    }
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#15151F"/>' + bars + '</svg>';
-    return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+    const c = /^#[0-9a-fA-F]{6}$/.test(color || '') ? color : '#8B5CF6';
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80"><rect width="80" height="80" rx="12" fill="#161622"/><circle cx="40" cy="40" r="24" fill="${c}" fill-opacity="0.24"/><path d="M34 29v22l18-11z" fill="${c}"/></svg>`;
+    return 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
   }
-  // Só aceita data: de imagem (geradas/processadas aqui) ou https dos CDNs oficiais do Spotify.
-  function safeSrc(src) {
-    if (typeof src !== 'string') return null;
-    if (/^data:image\/(webp|jpeg|png|svg\+xml)[;,]/.test(src)) return src;
-    try {
-      const u = new URL(src);
-      if (u.protocol === 'https:' && /(^|\.)(scdn\.co|spotifycdn\.com)$/.test(u.hostname)) return u.href;
-    } catch (e) { /* inválida */ }
-    return null;
-  }
+
   function img(src, alt, cls) {
-    const i = el('img', { class: cls || '', alt: alt || '', decoding: 'async', referrerpolicy: 'no-referrer' });
-    const s = safeSrc(src);
-    if (s) i.src = s;
-    return i;
-  }
-
-
-  let toastT;
-  function toast(msg) {
-    const t = document.getElementById('toast');
-    t.textContent = msg;
-    t.classList.add('on');
-    clearTimeout(toastT);
-    toastT = setTimeout(() => t.classList.remove('on'), 2400);
-  }
-  function confirmTap(btn, armedLabel, fn) {
-    const orig = btn.textContent;
-    let armed = false, t;
-    btn.addEventListener('click', () => {
-      if (!armed) {
-        armed = true; btn.textContent = armedLabel;
-        t = setTimeout(() => { armed = false; btn.textContent = orig; }, 3000);
-      } else { clearTimeout(t); armed = false; btn.textContent = orig; fn(); }
+    const fallback = avatarSrc(alt, '#8B5CF6');
+    const safe = /^(https:\/\/|data:image\/(png|jpeg|webp|svg\+xml)|blob:)/i.test(src || '') ? src : fallback;
+    const node = el('img', { src: safe, alt: alt || '', class: cls || '', loading: 'lazy' });
+    node.addEventListener('error', () => {
+      if (node.src !== fallback) node.src = fallback;
     });
+    return node;
   }
-  async function copyText(text) {
-    try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* tenta fallback */ }
-    try {
-      const ta = el('textarea', { class: 'sr-only', 'aria-hidden': 'true' });
-      ta.value = text; document.body.append(ta); ta.select();
-      const ok = document.execCommand('copy'); ta.remove(); return ok;
-    } catch (e) { return false; }
-  }
-  const tons = (n) => (n >= 1000 ? (n / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + 't' : Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + ' kg');
-  const kg = (n) => Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
-  const shortDate = (iso) => new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
-  const dateTime = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-  return Object.freeze({ el, icon, googleG, avatarSrc, coverSrc, img, toast, confirmTap, copyText, kg, tons, shortDate, dateTime });
+  let toastTimer = null;
+  function toast(msg) {
+    const box = document.getElementById('toast');
+    if (!box) return;
+    box.textContent = String(msg || '');
+    box.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => box.classList.remove('show'), 2600);
+  }
+
+  function confirmTap(btn, confirmLabel, onConfirm) {
+    if (!btn) return;
+    if (btn.dataset.confirming === '1') {
+      btn.dataset.confirming = '0';
+      btn.classList.remove('confirming');
+      onConfirm();
+      return;
+    }
+    const prev = btn.textContent;
+    btn.dataset.confirming = '1';
+    btn.textContent = confirmLabel;
+    btn.classList.add('confirming');
+    setTimeout(() => {
+      if (btn.dataset.confirming === '1') {
+        btn.dataset.confirming = '0';
+        btn.textContent = prev;
+        btn.classList.remove('confirming');
+      }
+    }, 3000);
+  }
+
+  async function copyText(text) {
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {}
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
+
+  function kg(n) {
+    const v = Number(n) || 0;
+    return Number.isInteger(v) ? String(v) : v.toFixed(1).replace('.', ',');
+  }
+
+  function tons(kgVal) {
+    const v = Number(kgVal) || 0;
+    if (v >= 1000) return (v / 1000).toFixed(1).replace('.', ',') + 't';
+    return kg(v) + ' kg';
+  }
+
+  function shortDate(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' });
+  }
+
+  function dateTime(iso) {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('pt-BR', { day: '2-digit', month: '2-digit' }) + ' · ' +
+      d.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  }
+
+  window.BunkerUI = Object.freeze({
+    el, icon, googleG, avatarSrc, coverSrc, img,
+    toast, confirmTap, copyText, kg, tons, shortDate, dateTime
+  });
 })();

@@ -1,158 +1,206 @@
-// Gráficos em SVG nativo (sem bibliotecas). Todo elemento é criado com createElementNS / createElement
-// e todo texto entra via textContent. Cores e traços ficam em style.css (classes c-*, cmp-*, ring-*).
-const BunkerCharts = (() => {
+(() => {
   'use strict';
+
   const NS = 'http://www.w3.org/2000/svg';
-  let seq = 0;
-  const f = (n) => Math.round(n * 10) / 10;
-  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
-
-  function S(tag, attrs, ...kids) {
+  const el = (tag, attrs) => {
     const n = document.createElementNS(NS, tag);
-    for (const k in (attrs || {})) n.setAttribute(k, attrs[k]);
-    kids.forEach((c) => { if (c) n.append(c); });
+    for (const [k, v] of Object.entries(attrs || {})) n.setAttribute(k, String(v));
     return n;
-  }
-  function H(tag, cls, text) {
-    const n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (text != null) n.textContent = text;
-    return n;
-  }
-  function txt(x, y, t, anchor, cls) {
-    const n = S('text', { x: f(x), y: f(y), 'text-anchor': anchor || 'start', class: cls || 'c-lbl' });
-    n.textContent = t;
-    return n;
-  }
-  const axis = (v) => String(Math.abs(v) >= 100 ? Math.round(v) : f(v)).replace('.', ',');
+  };
 
-  // Curva suave (Catmull-Rom convertida em Bézier) sem ultrapassar os valores vizinhos.
-  function smooth(P) {
-    if (!P.length) return '';
-    let d = 'M' + f(P[0].x) + ' ' + f(P[0].y);
-    for (let i = 0; i < P.length - 1; i++) {
-      const p0 = P[i - 1] || P[i], p1 = P[i], p2 = P[i + 1], p3 = P[i + 2] || p2;
-      const lo = Math.min(p1.y, p2.y), hi = Math.max(p1.y, p2.y);
-      const c1y = clamp(p1.y + (p2.y - p0.y) / 6, lo, hi), c2y = clamp(p2.y - (p3.y - p1.y) / 6, lo, hi);
-      d += ' C' + f(p1.x + (p2.x - p0.x) / 6) + ' ' + f(c1y) + ' ' + f(p2.x - (p3.x - p1.x) / 6) + ' ' + f(c2y) + ' ' + f(p2.x) + ' ' + f(p2.y);
+  function smoothPath(pts) {
+    if (!pts.length) return '';
+    if (pts.length === 1) return `M ${pts[0].x} ${pts[0].y}`;
+    let d = `M ${pts[0].x.toFixed(1)} ${pts[0].y.toFixed(1)}`;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const p0 = pts[i];
+      const p1 = pts[i + 1];
+      const cx = ((p0.x + p1.x) / 2).toFixed(1);
+      d += ` C ${cx} ${p0.y.toFixed(1)}, ${cx} ${p1.y.toFixed(1)}, ${p1.x.toFixed(1)} ${p1.y.toFixed(1)}`;
     }
     return d;
   }
 
-  /* ---------- Linha/área com pontos interativos ----------
-     o.points: [{ label, value, tip: [string | {text, tone:'up'|'down'}], aria }] */
-  function area(o) {
-    const pts = o.points || [], W = 320, Ht = o.height || 170, L = 38, R = 12, T = 14, B = 26;
-    const wrap = H('div', 'chart-box');
-    const svg = S('svg', { viewBox: '0 0 ' + W + ' ' + Ht, class: 'chart', role: 'group', 'aria-label': o.ariaLabel || 'Gráfico de desempenho' });
-    wrap.append(svg);
-    if (!pts.length) { svg.append(txt(W / 2, Ht / 2, 'Sem dados ainda', 'middle')); return wrap; }
-
-    const vals = pts.map((p) => p.value);
-    let lo = Math.min(...vals), hi = Math.max(...vals);
-    const pad = (hi - lo) * 0.25 || hi * 0.15 || 1;
-    lo = Math.max(0, lo - pad); hi += pad;
-    const span = W - L - R, n = pts.length;
-    const X = (i) => L + (n === 1 ? span / 2 : (i * span) / (n - 1));
-    const Y = (v) => T + (Ht - T - B) * (1 - (v - lo) / (hi - lo));
-    const P = pts.map((p, i) => ({ x: X(i), y: Y(p.value) }));
-    const id = 'ga' + (++seq);
-
-    svg.append(S('defs', {}, S('linearGradient', { id, x1: '0', y1: '0', x2: '0', y2: '1' },
-      S('stop', { offset: '0%', 'stop-color': '#8B5CF6', 'stop-opacity': '0.5' }),
-      S('stop', { offset: '100%', 'stop-color': '#38BDF8', 'stop-opacity': '0.02' }))));
-    [lo, (lo + hi) / 2, hi].forEach((v) => svg.append(S('line', { x1: L, x2: W - R, y1: f(Y(v)), y2: f(Y(v)), class: 'c-grid' }), txt(L - 6, Y(v) + 3, axis(v), 'end')));
-    const line = smooth(P);
-    if (n > 1) svg.append(S('path', { d: line + ' L' + f(P[n - 1].x) + ' ' + f(Ht - B) + ' L' + f(P[0].x) + ' ' + f(Ht - B) + ' Z', fill: 'url(#' + id + ')' }));
-    svg.append(S('path', { d: line, class: 'c-line', fill: 'none' }));
-    const guide = S('line', { x1: 0, x2: 0, y1: T, y2: Ht - B, class: 'c-guide off' });
-    svg.append(guide);
-
-    const tip = H('div', 'chart-tip');
-    wrap.append(tip);
-    const dots = [];
-    function select(i) {
-      dots.forEach((d, j) => { d.setAttribute('class', j === i ? 'c-dot on' : 'c-dot'); d.setAttribute('r', j === i ? '5.5' : '3.5'); });
-      guide.setAttribute('x1', f(P[i].x)); guide.setAttribute('x2', f(P[i].x)); guide.setAttribute('class', 'c-guide');
-      const lines = (pts[i].tip || [pts[i].label]).map((t, k) => {
-        const item = typeof t === 'string' ? { text: t } : t;
-        return H('span', 'tip-l' + (k === 0 ? ' tip-h' : '') + (item.tone ? ' tip-' + item.tone : ''), item.text);
-      });
-      tip.replaceChildren(...lines);
+  function lineChart(container, { series, height = 132, onPoint }) {
+    container.replaceChildren();
+    const valid = (series || []).filter((s) => s.points && s.points.length);
+    if (!valid.length) {
+      const empty = document.createElement('p');
+      empty.className = 'muted small';
+      empty.textContent = 'Registre ao menos uma sessão para ver o gráfico.';
+      container.appendChild(empty);
+      return;
     }
-    pts.forEach((p, i) => {
-      const dot = S('circle', { cx: f(P[i].x), cy: f(P[i].y), r: '3.5', class: 'c-dot' });
-      const hit = S('circle', { cx: f(P[i].x), cy: f(P[i].y), r: '14', class: 'c-hit', tabindex: '0', role: 'button', 'aria-label': p.aria || p.label + ': ' + axis(p.value) });
-      hit.addEventListener('click', () => select(i));
-      hit.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(i); } });
-      dots.push(dot); svg.append(dot, hit);
+
+    const W = 320;
+    const H = height;
+    const padL = 8;
+    const padR = 8;
+    const padT = 12;
+    const padB = 22;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+
+    const allVals = valid.flatMap((s) => s.points.map((p) => Number(p.value) || 0));
+    let minV = Math.min(...allVals);
+    let maxV = Math.max(...allVals);
+    if (minV === maxV) {
+      minV = Math.max(0, minV - 10);
+      maxV = maxV + 10;
+    } else {
+      const span = maxV - minV;
+      minV = Math.max(0, minV - span * 0.14);
+      maxV = maxV + span * 0.12;
+    }
+
+    const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, class: 'chart-svg', style: 'width:100%;height:auto;overflow:visible;' });
+    const defs = el('defs');
+
+    valid.forEach((s, idx) => {
+      const grad = el('linearGradient', { id: `bunkerAreaGrad-${idx}`, x1: '0', y1: '0', x2: '0', y2: '1' });
+      grad.appendChild(el('stop', { offset: '0%', 'stop-color': s.color || '#A855F7', 'stop-opacity': idx === 0 ? '0.35' : '0.20' }));
+      grad.appendChild(el('stop', { offset: '100%', 'stop-color': s.color || '#A855F7', 'stop-opacity': '0' }));
+      defs.appendChild(grad);
     });
-    svg.append(txt(P[0].x, Ht - 7, pts[0].label, n === 1 ? 'middle' : 'start'));
-    if (n > 1) svg.append(txt(P[n - 1].x, Ht - 7, pts[n - 1].label, 'end'));
-    select(n - 1);
-    wrap.select = select;
-    return wrap;
+    svg.appendChild(defs);
+
+    [0.2, 0.55, 0.9].forEach((ratio) => {
+      const y = padT + plotH * ratio;
+      svg.appendChild(el('line', {
+        x1: padL, y1: y.toFixed(1), x2: W - padR, y2: y.toFixed(1),
+        stroke: '#262134', 'stroke-dasharray': '3 3', 'stroke-width': '1'
+      }));
+    });
+
+    valid.forEach((s, idx) => {
+      const n = s.points.length;
+      const coords = s.points.map((p, i) => {
+        const x = n === 1 ? padL + plotW / 2 : padL + (i / (n - 1)) * plotW;
+        const norm = (Number(p.value) - minV) / (maxV - minV || 1);
+        const y = padT + plotH - norm * plotH;
+        return { x, y, raw: p };
+      });
+
+      const lineD = smoothPath(coords);
+      if (coords.length > 1) {
+        const bottomY = (padT + plotH).toFixed(1);
+        const areaD = `${lineD} L ${coords[coords.length - 1].x.toFixed(1)} ${bottomY} L ${coords[0].x.toFixed(1)} ${bottomY} Z`;
+        svg.appendChild(el('path', { d: areaD, fill: `url(#bunkerAreaGrad-${idx})` }));
+      }
+
+      svg.appendChild(el('path', {
+        d: lineD, fill: 'none', stroke: s.color || '#A855F7',
+        'stroke-width': idx === 0 ? '2.5' : '2', 'stroke-linecap': 'round'
+      }));
+
+      coords.forEach((pt, pIdx) => {
+        const isLast = pIdx === coords.length - 1;
+        const dot = el('circle', {
+          cx: pt.x.toFixed(1), cy: pt.y.toFixed(1),
+          r: isLast ? '4.2' : '3',
+          fill: s.color || '#A855F7',
+          stroke: '#050508',
+          'stroke-width': '1.8',
+          style: onPoint ? 'cursor:pointer' : ''
+        });
+        if (onPoint) {
+          dot.addEventListener('click', () => onPoint(s, pt.raw));
+        }
+        svg.appendChild(dot);
+      });
+
+      if (idx === 0) {
+        const step = Math.max(1, Math.ceil(coords.length / 5));
+        coords.forEach((pt, i) => {
+          if (i % step === 0 || i === coords.length - 1) {
+            const lbl = el('text', {
+              x: pt.x.toFixed(1), y: H - 3,
+              'text-anchor': i === 0 ? 'start' : i === coords.length - 1 ? 'end' : 'middle',
+              fill: '#958EA0', 'font-family': 'JetBrains Mono, monospace', 'font-size': '10'
+            });
+            lbl.textContent = pt.raw.label || '';
+            svg.appendChild(lbl);
+          }
+        });
+      }
+    });
+
+    container.appendChild(svg);
   }
 
-  /* ---------- Duas linhas sobrepostas (você x amigo) ----------
-     o.labels: rótulos do eixo X; o.a (você, roxo) e o.b (amigo, azul): números ou null por posição. */
-  function compare(o) {
-    const W = 320, Ht = 150, L = 36, R = 14, T = 12, B = 24, labels = o.labels || [];
-    const wrap = H('div', 'chart-box');
-    const svg = S('svg', { viewBox: '0 0 ' + W + ' ' + Ht, class: 'chart', role: 'img', 'aria-label': o.ariaLabel || 'Comparação' });
-    wrap.append(svg);
-    const all = (o.a || []).concat(o.b || []).filter((v) => v != null);
-    if (!all.length) { svg.append(txt(W / 2, Ht / 2, 'Sem dados ainda', 'middle')); return wrap; }
-    let lo = Math.min(...all), hi = Math.max(...all);
-    const pad = (hi - lo) * 0.25 || hi * 0.15 || 1;
-    lo = Math.max(0, lo - pad); hi += pad;
-    const n = labels.length, span = W - L - R;
-    const X = (i) => L + (n === 1 ? span / 2 : (i * span) / (n - 1));
-    const Y = (v) => T + (Ht - T - B) * (1 - (v - lo) / (hi - lo));
-    [lo, (lo + hi) / 2, hi].forEach((v) => svg.append(S('line', { x1: L, x2: W - R, y1: f(Y(v)), y2: f(Y(v)), class: 'c-grid' }), txt(L - 6, Y(v) + 3, axis(v), 'end')));
-    [['b', o.b, 'cmp-b'], ['a', o.a, 'cmp-a']].forEach(([, arr, cls]) => {
-      const P = (arr || []).map((v, i) => (v == null ? null : { x: X(i), y: Y(v) })).filter(Boolean);
-      if (!P.length) return;
-      if (P.length > 1) svg.append(S('path', { d: smooth(P), class: 'c-cmp ' + cls, fill: 'none' }));
-      P.forEach((p, i) => svg.append(S('circle', { cx: f(p.x), cy: f(p.y), r: i === P.length - 1 ? '4' : '2.5', class: 'c-pt ' + cls })));
-    });
-    labels.forEach((l, i) => svg.append(txt(X(i), Ht - 7, l, i === 0 && n > 1 ? 'start' : i === n - 1 && n > 1 ? 'end' : 'middle')));
-    return wrap;
+  function donutRing(container, { pct = 0.75, color = '#A855F7', valueText = '', label = '' }) {
+    container.replaceChildren();
+    container.className = 'donut-card';
+    const wrap = document.createElement('div');
+    wrap.className = 'donut-wrap';
+
+    const r = 25;
+    const c = 2 * Math.PI * r;
+    const clamped = Math.max(0, Math.min(1, Number(pct) || 0));
+    const offset = c * (1 - clamped);
+
+    const svg = el('svg', { viewBox: '0 0 64 64', style: 'width:64px;height:64px;transform:rotate(-90deg);' });
+    svg.appendChild(el('circle', { cx: 32, cy: 32, r, fill: 'none', stroke: '#1E1E2E', 'stroke-width': 6 }));
+    svg.appendChild(el('circle', {
+      cx: 32, cy: 32, r, fill: 'none', stroke: color, 'stroke-width': 6,
+      'stroke-linecap': 'round', 'stroke-dasharray': c.toFixed(1), 'stroke-dashoffset': offset.toFixed(1)
+    }));
+
+    const center = document.createElement('span');
+    center.className = 'donut-center' + (color === '#38BDF8' ? ' cyan' : '');
+    center.textContent = valueText;
+
+    wrap.append(svg, center);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'muted small';
+    lbl.style.fontWeight = '600';
+    lbl.textContent = label;
+
+    container.append(wrap, lbl);
   }
 
-  /* ---------- Anéis ---------- */
-  function ringShell(cls, ariaLabel, center, tone) {
-    const wrap = H('div', 'ring ' + (cls || ''));
-    const svg = S('svg', { viewBox: '0 0 64 64', class: 'ring-svg', role: 'img', 'aria-label': ariaLabel || '' });
-    wrap.append(svg, H('span', 'ring-c num' + (tone ? ' ' + tone : ''), center));
-    return { wrap, g: svg.appendChild(S('g', { transform: 'rotate(-90 32 32)' })) };
-  }
-  const track = (r) => S('circle', { cx: 32, cy: 32, r, fill: 'none', stroke: '#1E1E2E', 'stroke-width': 5 });
+  function dualDonutRing(container, { outerPct = 0.7, innerPct = 0.85, centerText = '', label = '' }) {
+    container.replaceChildren();
+    container.className = 'donut-card';
+    const wrap = document.createElement('div');
+    wrap.className = 'donut-wrap';
+    wrap.style.width = '58px';
+    wrap.style.height = '58px';
 
-  // o.segments: [{ value, color }]; o.center: texto central.
-  function donut(o) {
-    const { wrap, g } = ringShell(o.size === 'lg' ? 'lg' : '', o.ariaLabel, o.center, o.tone);
-    const C = 2 * Math.PI * 24, segs = (o.segments || []).filter((s) => s.value > 0), total = segs.reduce((a, s) => a + s.value, 0);
-    g.append(track(24));
-    let acc = 0;
-    segs.forEach((s) => {
-      const len = (C * s.value) / total, gap = segs.length > 1 ? 1.5 : 0;
-      g.append(S('circle', { cx: 32, cy: 32, r: 24, fill: 'none', stroke: s.color, 'stroke-width': 5, 'stroke-dasharray': f(Math.max(0, len - gap)) + ' ' + f(C), 'stroke-dashoffset': f(-acc) }));
-      acc += len;
-    });
-    return wrap;
-  }
-  // Anel duplo: externo = amigo, interno = você. Cada arco = valor / máximo do par.
-  function dual(o) {
-    const { wrap, g } = ringShell('', o.ariaLabel, o.center, o.tone);
-    [[24, o.outer], [18, o.inner]].forEach(([r, s]) => {
-      g.append(track(r));
-      if (!s || !(s.value > 0)) return;
-      const C = 2 * Math.PI * r, frac = clamp(s.value / (s.max || s.value), 0, 1);
-      g.append(S('circle', { cx: 32, cy: 32, r, fill: 'none', stroke: s.color, 'stroke-width': 5, 'stroke-linecap': 'round', 'stroke-dasharray': f(C * frac) + ' ' + f(C) }));
-    });
-    return wrap;
+    const rOut = 24;
+    const cOut = 2 * Math.PI * rOut;
+    const offOut = cOut * (1 - Math.max(0, Math.min(1, outerPct)));
+
+    const rIn = 18;
+    const cIn = 2 * Math.PI * rIn;
+    const offIn = cIn * (1 - Math.max(0, Math.min(1, innerPct)));
+
+    const svg = el('svg', { viewBox: '0 0 64 64', style: 'width:58px;height:58px;transform:rotate(-90deg);' });
+    svg.appendChild(el('circle', { cx: 32, cy: 32, r: rOut, fill: 'none', stroke: '#1E1E2E', 'stroke-width': 5 }));
+    svg.appendChild(el('circle', {
+      cx: 32, cy: 32, r: rOut, fill: 'none', stroke: '#38BDF8', 'stroke-width': 5,
+      'stroke-linecap': 'round', 'stroke-dasharray': cOut.toFixed(1), 'stroke-dashoffset': offOut.toFixed(1)
+    }));
+    svg.appendChild(el('circle', {
+      cx: 32, cy: 32, r: rIn, fill: 'none', stroke: '#A855F7', 'stroke-width': 5,
+      'stroke-linecap': 'round', 'stroke-dasharray': cIn.toFixed(1), 'stroke-dashoffset': offIn.toFixed(1)
+    }));
+
+    const center = document.createElement('span');
+    center.className = 'donut-center';
+    center.style.fontSize = '11px';
+    center.textContent = centerText;
+
+    wrap.append(svg, center);
+
+    const lbl = document.createElement('span');
+    lbl.className = 'muted small';
+    lbl.style.fontWeight = '600';
+    lbl.textContent = label;
+
+    container.append(wrap, lbl);
   }
 
-  return Object.freeze({ area, compare, donut, dual });
+  window.BunkerCharts = Object.freeze({ lineChart, donutRing, dualDonutRing });
 })();

@@ -1,37 +1,46 @@
-// Cache-First apenas para arquivos do próprio app e fontes. Nunca intercepta APIs (Spotify, Supabase).
-// Ao alterar qualquer arquivo estático, incremente VERSION.
-const VERSION = 'bunker-v5';
-const ASSETS = ['./', 'index.html', 'style.css', 'ui.js', 'db.js', 'timer.js', 'ranking-engine.js', 'progression.js', 'charts.js', 'api.js', 'sync.js', 'app.js', 'manifest.json', 'icon.svg'];
-const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
+const CACHE = 'bunker-v4';
+const ASSETS = [
+  './',
+  './index.html',
+  './style.css',
+  './ui.js',
+  './db.js',
+  './timer.js',
+  './progression.js',
+  './ranking-engine.js',
+  './charts.js',
+  './api.js',
+  './sync.js',
+  './app.js',
+  './manifest.json',
+  './icon.svg'
+];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));
 });
+
 self.addEventListener('activate', (e) => {
   e.waitUntil(
-    caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== VERSION).map((k) => caches.delete(k))))
+    caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
+
 self.addEventListener('fetch', (e) => {
-  const req = e.request;
-  if (req.method !== 'GET') return;
-  const url = new URL(req.url);
-  const same = url.origin === self.location.origin;
-  if (!same && !FONT_HOSTS.includes(url.hostname)) return;
+  if (e.request.method !== 'GET') return;
+  const url = new URL(e.request.url);
+  if (url.origin !== self.location.origin) return;
   e.respondWith(
-    caches.match(req, { ignoreSearch: true }).then((hit) => {
-      if (hit) return hit;
-      return fetch(req)
-        .then((res) => {
-          if (res && (res.ok || res.type === 'opaque')) {
-            const copy = res.clone();
-            caches.open(VERSION).then((c) => c.put(req, copy));
-          }
-          return res;
-        })
-        .catch(() => (req.mode === 'navigate' ? caches.match('index.html') : Response.error()));
+    caches.match(e.request).then((cached) => {
+      const fetched = fetch(e.request).then((res) => {
+        if (res && res.status === 200) {
+          const copy = res.clone();
+          caches.open(CACHE).then((c) => c.put(e.request, copy));
+        }
+        return res;
+      }).catch(() => cached);
+      return cached || fetched;
     })
   );
 });

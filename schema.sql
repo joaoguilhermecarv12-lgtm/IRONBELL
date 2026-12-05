@@ -91,8 +91,9 @@ create policy profiles_delete on public.bunker_profiles for delete to authentica
 create policy workouts_own on public.bunker_workouts for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
 create policy workouts_friends_read on public.bunker_workouts for select to authenticated using (public.bunker_is_friend(user_id));
 
--- Rounds: privados ao dono.
+-- Rounds: o dono faz tudo; amigos aceitos só leem (minutos de cardio na comparação direta).
 create policy rounds_own on public.bunker_rounds for all to authenticated using (auth.uid() = user_id) with check (auth.uid() = user_id);
+create policy rounds_friends_read on public.bunker_rounds for select to authenticated using (public.bunker_is_friend(user_id));
 
 -- Amizades: cada lado vê as suas; só o solicitante cria (sempre pendente); só o destinatário aceita.
 create policy friendships_read on public.friendships for select to authenticated using (auth.uid() in (requester, addressee));

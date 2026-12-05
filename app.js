@@ -1,24 +1,29 @@
 (() => {
   'use strict';
-  const { el, icon, googleG, avatarSrc, coverSrc, img, chart, toast, confirmTap, copyText, kg: kgFmt, shortDate, dateTime } = BunkerUI;
-  const DB = BunkerDB, API = BunkerAPI, Rank = BunkerRank, P = BunkerProgress, Sync = BunkerSync;
+  const { el, icon, googleG, avatarSrc, coverSrc, img, toast, confirmTap, copyText, kg: kgFmt, tons, shortDate, dateTime } = BunkerUI;
+  const DB = BunkerDB, API = BunkerAPI, Rank = BunkerRank, P = BunkerProgress, Charts = BunkerCharts, Sync = BunkerSync;
   const { Engine, roundPhases, fmt, Sound } = BunkerTimer;
   const $ = (s, r) => (r || document).querySelector(s);
 
   const FOCUS = ['Hipertrofia', 'Força', 'Boxe', 'Condicionamento'];
   const KINDS = { playlist: 'Playlist', track: 'Faixa', album: 'Álbum' };
+  const PURPLE = '#8B5CF6', BLUE = '#38BDF8';
+  const RING_COLORS = ['#8B5CF6', '#38BDF8', '#A855F7', '#2563EB', '#958EA0'];
+  const decimal = (n) => String(n).replace('.', ',');
 
-  let profile = null, workouts = [], session = null, curTab = 'treino';
-  let rkFriends = [], rkMode = 'points';
+  let profile = null, workouts = [], rounds = [], session = null, curTab = 'treino';
+  let rkFriends = [], rkMode = 'points', cmpTag = null, cmpMetric = 'load', pfMetric = 'load';
 
   const store = {
     get(k, d) { try { const v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
     set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* ignora */ } }
   };
+  const hasAccess = () => !!session || API.isDemo();
   const updateBadge = () => Sync.pending().then((n) => { $('#pending').textContent = n ? n + ' pend.' : ''; }).catch(() => {});
   Sync.onChange(updateBadge);
-  const loadWorkouts = async () => { workouts = await DB.getAll('workouts'); };
+  async function loadData() { [workouts, rounds] = await Promise.all([DB.getAll('workouts'), DB.getAll('rounds')]); }
   const activeSub = (g) => { const b = document.querySelector('.seg[data-group="' + g + '"] button[aria-pressed="true"]'); return b ? b.dataset.sub : null; };
+  const pressSeg = (seg, btn) => seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === btn)));
 
   document.addEventListener('click', (e) => { const b = e.target.closest('[data-close]'); if (b) b.closest('dialog').close(); });
 
@@ -30,19 +35,22 @@
     window.scrollTo(0, 0);
     updateDock();
     if (name === 'perfil') renderProfile();
-    if (name === 'social') { renderSocial(); if (!session) openAuth(); }
+    if (name === 'social') renderSocial();
+    if (name === 'treino' && activeSub('treino') === 'desempenho') renderPerformance();
   }
   document.querySelectorAll('.nav button').forEach((b) => b.addEventListener('click', () => showTab(b.dataset.tab)));
   document.querySelectorAll('.seg[data-group]').forEach((seg) => {
     seg.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => {
       const g = seg.dataset.group;
-      seg.querySelectorAll('button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
+      pressSeg(seg, b);
       document.querySelectorAll('[data-group="' + g + '"]:not(.seg)').forEach((p) => { p.hidden = p.id !== 'sub-' + b.dataset.sub; });
       updateDock();
-      if (g === 'treino') { if (b.dataset.sub === 'evolucao') renderEvolution(); if (b.dataset.sub === 'historico') renderHistory(); }
+      if (g === 'treino') { if (b.dataset.sub === 'desempenho') renderPerformance(); if (b.dataset.sub === 'historico') renderHistory(); }
       if (g === 'social') renderSocial();
     }));
   });
+  $('[data-group="social"] [data-sub="rank"]').prepend(icon('leaderboard', 18));
+  $('[data-group="social"] [data-sub="amigos"]').prepend(icon('group', 18));
 
   /* ================= Conta ================= */
   let authMode = 'login', authBusy = false;
@@ -57,6 +65,8 @@
   $('#au-g-icon').append(googleG());
   $('#au-toggle').addEventListener('click', () => setAuthMode(authMode === 'login' ? 'signup' : 'login'));
   $('#sc-login').addEventListener('click', openAuth);
+  $('#sc-demo-start').addEventListener('click', () => { API.enterDemo(); renderSocial(); toast('Modo demonstração ativado'); });
+  $('#sc-demo-exit').addEventListener('click', () => { API.exitDemo(); cmpTag = null; renderSocial(); toast('Modo demonstração encerrado'); });
   const setAuthBusy = (on) => { authBusy = on; ['#au-submit', '#au-google', '#au-toggle'].forEach((s) => { $(s).disabled = on; }); };
   const AUTH_MSG = { invalid: 'E-mail ou senha inválidos. A senha precisa de ao menos 8 caracteres.', locked: 'Muitas tentativas. Aguarde 30 segundos.', busy: 'Aguarde a resposta anterior.', confirm: 'Enviamos um link de confirmação ao seu e-mail. Confirme e depois entre.', network: 'Sem conexão com o servidor. Tente de novo.' };
   async function afterLogin(r) {
@@ -116,7 +126,7 @@
     const S = 256, side = Math.min(bmp.width, bmp.height);
     const c = document.createElement('canvas'); c.width = c.height = S;
     const ctx = c.getContext('2d');
-    ctx.fillStyle = '#1a1e26'; ctx.fillRect(0, 0, S, S);
+    ctx.fillStyle = '#15151F'; ctx.fillRect(0, 0, S, S);
     ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, S, S);
     bmp.close && bmp.close();
     let blob = await new Promise((r) => c.toBlob(r, 'image/webp', 0.82));
@@ -127,49 +137,49 @@
 
   /* ================= Perfil: blocos ================= */
   const myStats = () => Rank.statsMap(workouts);
-  function metricsBlock() {
-    const vol = workouts.reduce((a, w) => a + (w.volume || 0), 0), cnt = {};
-    workouts.forEach((w) => w.exercises.forEach((e) => { cnt[e.name] = (cnt[e.name] || 0) + 1; }));
-    const fav = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+  function statsBlock() {
+    const vol = workouts.reduce((a, w) => a + (w.volume || 0), 0);
     const st = Rank.streakInfo(workouts.map((w) => w.date));
-    const m = (v, l, txt) => el('div', { class: 'metric' }, el('div', { class: 'v' + (txt ? ' txt' : ''), text: v }), el('div', { class: 'l label', text: l }));
-    return el('div', { class: 'metrics' }, m(String(workouts.length), 'Treinos'), m(kgFmt(vol) + ' kg', 'Volume total'), m(st.streak + ' sem', 'Sequência'), m(fav ? fav[0] : 'Sem dados', 'Favorito', true));
+    const s = (l, v, cls, b) => el('div', { class: 'stat' + (b ? ' b' : '') }, el('span', { class: 'label', text: l }), el('span', { class: 'v ' + (cls || ''), text: v }));
+    return el('section', { class: 'stats3' }, s('Treinos', String(workouts.length)), s('Volume', tons(vol), 'p'), s('Sequência', st.streak + ' sem', 's', true));
   }
   function recordsBlock(statsByEx) {
     const top = Object.entries(statsByEx).sort((a, b) => b[1].best1RM - a[1].best1RM).slice(0, 5);
-    return el('div', { class: 'panel' }, top.length
+    return el('div', { class: 'card' }, top.length
       ? top.map(([n, s]) => el('div', { class: 'rec' }, el('span', { class: 'n', text: n }), el('span', { class: 'num', text: kgFmt(s.bestSet.kg) + ' kg × ' + s.bestSet.reps + '  |  1RM ' + kgFmt(s.best1RM) })))
       : el('p', { class: 'muted', text: 'Nenhum recorde ainda. Salve um treino para ver seus melhores levantamentos.' }));
   }
   const validPl = (pl) => pl && KINDS[pl.kind] && typeof pl.id === 'string' && /^[a-zA-Z0-9]{22}$/.test(pl.id);
 
   function spotifyBlock(p, editable) {
-    const box = el('div', { class: 'panel' });
+    const box = el('section', { class: 'card' });
+    box.append(el('header', { class: 'sp-head' }, el('div', { class: 'l' }, el('span', { class: 'dot' }), el('span', { class: 'label', text: 'Spotify · Playlist ativa' })), icon('eq', 20)));
     const pl = p.playlist;
     if (pl) {
-      box.append(el('div', { class: 'sp-card' },
-        img(pl.cover || coverSrc(p.color || '#F97316', 3), 'Capa de ' + (pl.title || 'playlist'), 'cover'),
-        el('div', { class: 'sp-meta' }, el('div', { class: 't', text: pl.title || KINDS[pl.kind] || 'Spotify' }), el('div', { class: 'muted', text: pl.sub || KINDS[pl.kind] || '' }))));
+      const holder = el('div', {});
+      const row = el('div', { class: 'sp-card' },
+        img(pl.cover || coverSrc(p.color || PURPLE, 3), 'Capa de ' + (pl.title || 'playlist'), 'cover'),
+        el('div', { class: 'sp-meta' }, el('div', { class: 't', text: pl.title || KINDS[pl.kind] || 'Spotify' }), el('div', { class: 'muted', text: pl.sub || KINDS[pl.kind] || '' })));
       if (validPl(pl)) {
-        const holder = el('div', {});
-        box.append(el('div', { class: 'sp-acts' },
-          el('button', { class: 'btn', type: 'button', onclick: () => { const q = API.parseSpotifyUrl('https://open.spotify.com/' + pl.kind + '/' + pl.id); if (q) window.open(q.url, '_blank', 'noopener,noreferrer'); } }, icon('external', 18), 'Abrir'),
-          el('button', { class: 'btn', type: 'button', onclick: () => {
+        row.append(
+          el('button', { class: 'sp-open', type: 'button', 'aria-label': 'Abrir no Spotify', onclick: () => { const q = API.parseSpotifyUrl('https://open.spotify.com/' + pl.kind + '/' + pl.id); if (q) window.open(q.url, '_blank', 'noopener,noreferrer'); } }, icon('external', 18)),
+          el('button', { class: 'sp-play', type: 'button', 'aria-label': 'Prévia da playlist', onclick: () => {
             if (holder.firstChild) { holder.replaceChildren(); return; }
             holder.append(el('iframe', { class: 'sp-frame', src: 'https://open.spotify.com/embed/' + pl.kind + '/' + pl.id, height: pl.kind === 'track' ? '152' : '352', allow: 'encrypted-media', sandbox: 'allow-scripts allow-same-origin allow-popups', title: 'Prévia do Spotify' }));
-          } }, icon('play', 18), 'Prévia')), holder);
-      } else box.append(el('p', { class: 'muted', text: 'Dados de teste: sem link para abrir.' }));
+          } }, icon('play', 18, true)));
+      }
+      box.append(row, holder);
+      if (!validPl(pl)) box.append(el('p', { class: 'muted', text: 'Dados de teste: sem link para abrir.' }));
     } else box.append(el('p', { class: 'muted', text: editable ? 'Nenhuma playlist vinculada. Cole um link abaixo.' : 'Nenhuma playlist vinculada.' }));
 
     const tracks = p.top_tracks || [];
-    box.append(el('h2', { text: 'Top 3 músicas no treino' }));
     if (tracks.length) {
       box.append(el('ol', { class: 'tracks' }, tracks.slice(0, 3).map((t, i) => el('li', { class: 'track' },
-        el('span', { class: 'idx num', text: String(i + 1).padStart(2, '0') }),
-        img(t.cover || coverSrc(t.color || '#F97316', i + 5), 'Capa de ' + t.name, 'cover'),
+        el('span', { class: 'idx', text: String(i + 1).padStart(2, '0') }),
+        img(t.cover || coverSrc(t.color || PURPLE, i + 5), 'Capa de ' + t.name, 'cover'),
         el('div', { class: 'sp-meta' }, el('div', { class: 'nm', text: t.name }), el('div', { class: 'muted', text: t.artist }))))));
       if (editable && profile.spotify && profile.spotify.simulated) box.append(el('p', { class: 'muted', text: 'Simulação local: faixas de teste.' }));
-    } else box.append(el('p', { class: 'muted', text: editable ? 'Conecte sua conta para listar as faixas mais ouvidas nos treinos.' : 'Sem faixas para mostrar.' }));
+    } else box.append(el('p', { class: 'muted', text: editable ? 'Conecte sua conta para listar as 3 músicas mais ouvidas nos treinos.' : 'Sem faixas para mostrar.' }));
 
     if (editable) {
       const err = el('p', { class: 'err', role: 'alert' });
@@ -186,7 +196,7 @@
         toast(meta ? 'Link vinculado' : 'Vinculado, mas a capa não pôde ser carregada');
         renderProfile();
       });
-      const conn = el('button', { class: 'btn wide', type: 'button' }, icon('music', 18), 'Conectar conta Spotify');
+      const conn = el('button', { class: 'btn wide', type: 'button' }, icon('eq', 18), 'Conectar conta Spotify');
       conn.addEventListener('click', async () => {
         conn.disabled = true;
         try {
@@ -195,7 +205,7 @@
         } catch (e) { toast('Não foi possível conectar ao Spotify'); }
         conn.disabled = false;
       });
-      box.append(el('h2', { text: 'Vincular por link' }), el('div', { class: 'row' }, input, link), err, conn);
+      box.append(el('p', { class: 'label', text: 'Vincular por link' }), el('div', { class: 'row' }, input, link), err, conn);
       if (pl) {
         const rm = el('button', { class: 'btn-ghost danger', type: 'button', text: 'Remover playlist' });
         confirmTap(rm, 'Confirmar remoção', async () => { await saveProfile({ playlist: null }); renderProfile(); });
@@ -214,12 +224,12 @@
       try { const data = await processAvatar(f); await saveProfile({ avatar: data }); renderProfile(); toast('Foto atualizada'); }
       catch (e) { toast(e.message || 'Imagem inválida'); }
     });
-    const avBtn = el('button', { class: 'avatar-btn', type: 'button', 'aria-label': 'Alterar foto de perfil', onclick: () => fileIn.click() },
-      img(profile.avatar || avatarSrc(profile.display_name, '#F97316'), 'Foto de perfil', 'avatar'), el('span', { class: 'cam' }, icon('camera', 16)));
-    const name = el('input', { class: 'field', type: 'text', maxlength: '24', value: profile.display_name, autocomplete: 'off', 'aria-label': 'Nome de exibição' });
-    const tagRow = el('div', { class: 'tagrow' }, el('span', { class: 'num', text: profile.tag }),
-      el('button', { class: 'btn-ghost', type: 'button', 'aria-label': 'Copiar tag', onclick: async () => toast((await copyText(profile.tag)) ? 'Tag copiada' : 'Não foi possível copiar') }, icon('copy', 18)));
-    const bio = el('textarea', { class: 'field', maxlength: '140', rows: '3', 'aria-label': 'Bio', placeholder: 'Bio' });
+    const avatar = el('div', { class: 'avatar-wrap' },
+      el('button', { class: 'avatar-btn', type: 'button', 'aria-label': 'Alterar foto de perfil', onclick: () => fileIn.click() }, img(profile.avatar || avatarSrc(profile.display_name, PURPLE), 'Foto de perfil', 'avatar')),
+      el('span', { class: 'cam' }, icon('camera', 14)));
+    const name = el('input', { class: 'pf-name', type: 'text', maxlength: '24', value: profile.display_name, autocomplete: 'off', 'aria-label': 'Nome de exibição' });
+    const tagPill = el('button', { class: 'tag-pill', type: 'button', 'aria-label': 'Copiar tag ' + profile.tag, onclick: async () => toast((await copyText(profile.tag)) ? 'Tag copiada' : 'Não foi possível copiar') }, el('span', { text: profile.tag }), icon('copy', 14));
+    const bio = el('textarea', { class: 'field', maxlength: '140', rows: '3', 'aria-label': 'Bio', placeholder: 'Bio (até 140 caracteres)' });
     bio.value = profile.bio;
     const cnt = el('span', { class: 'counter num', text: bio.value.length + '/140' });
     bio.addEventListener('input', () => { cnt.textContent = bio.value.length + '/140'; });
@@ -233,20 +243,20 @@
       await saveProfile(patch);
       renderProfile(); toast('Perfil salvo');
     });
-    const account = el('div', { class: 'panel' });
+    const account = el('div', { class: 'card' });
     if (session) {
       const out = el('button', { class: 'btn wide', type: 'button' }, icon('logout', 18), 'Sair da conta');
       out.addEventListener('click', async () => { await API.signOut(); session = null; renderProfile(); if (curTab === 'social') renderSocial(); toast('Você saiu da conta'); });
       account.append(el('p', { class: 'muted', text: 'Conta ativa (' + (session.provider === 'google' ? 'Google' : 'e-mail') + '). Dados prontos para sincronizar.' }), out);
     } else {
-      account.append(el('p', { class: 'muted', text: 'Modo visitante. Entre para usar feed, ranking, amigos e sincronização.' }), el('button', { class: 'btn btn-primary wide', type: 'button', text: 'Entrar', onclick: openAuth }));
+      account.append(el('p', { class: 'muted', text: 'Modo visitante. Entre para usar ranking, amigos e sincronização.' }), el('button', { class: 'btn btn-primary wide', type: 'button', text: 'Entrar', onclick: openAuth }));
     }
     root.replaceChildren(fileIn,
-      el('div', { class: 'panel' }, el('div', { class: 'pf-head' }, avBtn, el('div', { class: 'pf-id' }, name, tagRow)), bio, cnt,
+      el('section', { class: 'card' }, el('div', { class: 'pf-top' }, avatar, el('div', { class: 'pf-id' }, name, tagPill)), bio, cnt,
         el('p', { class: 'label', text: 'Foco principal' }), el('div', { class: 'chips' }, chips), el('div', { class: 'row' }, save)),
-      metricsBlock(),
+      statsBlock(),
+      spotifyBlock(profile, true),
       el('h2', { text: 'Recordes' }), recordsBlock(myStats()),
-      el('h2', { text: 'Áudio de treino (Spotify)' }), spotifyBlock(profile, true),
       el('h2', { text: 'Conta' }), account);
   }
 
@@ -258,93 +268,158 @@
     const st = Rank.streakInfo(p.dates || []);
     $('#friend-root').replaceChildren(
       el('div', { class: 'pf-friend' }, img(p.avatar || avatarSrc(p.name, p.color), 'Foto de ' + p.name, 'avatar-lg'),
-        el('div', {}, el('h3', { text: p.name }), el('div', { class: 'tagrow' }, el('span', { class: 'num', text: p.tag }), el('span', { class: 'muted', text: p.focus })),
+        el('div', {}, el('h3', { text: p.name }), el('div', { class: 'tagrow' }, el('span', { class: 'tag-pill', text: p.tag }), el('span', { class: 'muted', text: p.focus })),
           el('div', { class: 'muted num', text: 'Sequência: ' + st.streak + ' sem' }))),
       el('p', { class: 'bio', text: p.bio }),
       el('h2', { text: 'Recordes' }), recordsBlock(stats),
-      el('h2', { text: 'Áudio de treino (Spotify)' }), spotifyBlock(p, false));
+      spotifyBlock(p, false));
     const d = $('#friend-dlg'); if (!d.open) d.showModal();
   }
 
-  /* ================= Social: feed, ranking, amigos ================= */
+  /* ================= Social: ranking, comparação direta, amigos, feed ================= */
   async function renderSocial() {
-    $('#sc-gate').hidden = !!session; $('#sc-body').hidden = !session;
-    if (!session) return;
-    const sub = activeSub('social');
-    if (sub === 'feed') await renderFeed(); else if (sub === 'rank') await renderRankingTab(); else await renderFriends();
+    const access = hasAccess();
+    $('#sc-gate').hidden = access; $('#sc-body').hidden = !access; $('#sc-demo').hidden = !API.isDemo();
+    if (!access) return;
+    if (activeSub('social') === 'rank') await renderRankingTab(); else await renderFriends();
   }
 
-  async function renderFeed() {
-    const box = $('#feed-list');
-    const items = await API.friendFeed();
-    if (!items.length) { box.replaceChildren(el('p', { class: 'empty', text: 'Nenhum treino de amigos por enquanto. Adicione amigos pela tag para acompanhar a atividade deles.' })); return; }
-    box.replaceChildren(...items.map((it) => el('button', { class: 'feed', type: 'button', 'aria-label': 'Abrir perfil de ' + it.name, onclick: () => openFriend(it.tag) },
-      el('div', { class: 'feed-head' }, img(it.avatar || avatarSrc(it.name, it.color), it.name, 'avatar-sm'),
-        el('div', {}, el('div', { class: 'n', text: it.name }), el('div', { class: 'd', text: dateTime(it.date) }))),
-      el('div', { class: 'sum', text: it.exercises.length + ' exercícios | ' + kgFmt(it.volume) + ' kg' }),
-      it.exercises.slice(0, 3).map((e) => el('div', { class: 'ln' }, el('span', { text: e.name }), el('span', { class: 'num', text: kgFmt(e.best.kg) + ' kg × ' + e.best.reps })))
-    )));
+  // Séries do usuário por exercício (store `sets`). No modo demonstração, sem dados locais, usa histórico de exemplo.
+  async function mySeries(ex) {
+    const rec = catalog.find((e) => e.name === ex);
+    const rows = rec ? await DB.setsFor(rec.id) : [];
+    const by = new Map();
+    rows.forEach((r) => { if (!by.has(r.workout_id)) by.set(r.workout_id, { date: r.date, sets: [] }); by.get(r.workout_id).sets.push({ kg: r.kg, reps: r.reps }); });
+    let sessions = [...by.values()], cardio = rounds.map((r) => ({ date: r.date, minutes: Rank.cardioMinutes(r) })).filter((c) => c.minutes > 0), example = false;
+    if (API.isDemo()) {
+      const d = API.demoSelf();
+      if (!sessions.length && d.history[ex]) { sessions = d.history[ex]; example = true; }
+      if (!cardio.length) { cardio = d.cardio; example = true; }
+    }
+    return { sessions, cardio, example };
+  }
+  function myLifts(ex) {
+    const real = Rank.sessionsFor(workouts, ex);
+    if (real.length || !API.isDemo()) return { lifts: real, example: false };
+    const h = API.demoSelf().history[ex];
+    return { lifts: h ? h.map((x) => x.sets) : [], example: !!h };
+  }
+  function myDates() {
+    const real = workouts.map((w) => w.date);
+    if (real.length || !API.isDemo()) return real;
+    return [...new Set(Object.values(API.demoSelf().history).flat().map((s) => s.date))];
   }
 
   $('#rk-info').append(icon('info', 20));
   $('#rk-info').addEventListener('click', () => $('#rules-dlg').showModal());
-  document.querySelectorAll('#rk-mode button').forEach((b) => b.addEventListener('click', () => {
-    rkMode = b.dataset.mode;
-    document.querySelectorAll('#rk-mode button').forEach((x) => x.setAttribute('aria-pressed', String(x === b)));
-    drawRanking();
-  }));
-  $('#rk-ex').addEventListener('change', drawRanking);
+  document.querySelectorAll('#rk-mode button').forEach((b) => b.addEventListener('click', () => { rkMode = b.dataset.mode; pressSeg($('#rk-mode'), b); drawRanking(); }));
+  $('#rk-ex').addEventListener('change', () => { $('#cmp-ex').value = $('#rk-ex').value; drawRanking(); renderCompare(); });
+  $('#cmp-ex').addEventListener('change', () => { $('#rk-ex').value = $('#cmp-ex').value; drawRanking(); renderCompare(); });
+  $('#cmp-friend').addEventListener('change', () => { cmpTag = $('#cmp-friend').value; drawRanking(); renderCompare(); });
+  document.querySelectorAll('#cmp-metric button').forEach((b) => b.addEventListener('click', () => { cmpMetric = b.dataset.metric; pressSeg($('#cmp-metric'), b); renderCompare(); }));
+  $('#cmp-profile').addEventListener('click', () => { if (cmpTag) openFriend(cmpTag); });
 
   async function renderRankingTab() {
-    if (!session) return;
     rkFriends = await API.friendProfiles();
     const names = new Set(Rank.exerciseNames(workouts));
     rkFriends.forEach((f) => Object.keys(f.lifts).forEach((n) => names.add(n)));
+    if (API.isDemo()) Object.keys(API.demoSelf().history).forEach((n) => names.add(n));
     const list = [...names].sort((a, b) => a.localeCompare(b, 'pt-BR'));
-    const sel = $('#rk-ex'), prev = sel.value;
-    sel.replaceChildren(...list.map((n) => el('option', { value: n, text: n })));
-    if (list.includes(prev)) sel.value = prev;
-    else { const mine = Rank.exerciseNames(workouts)[0]; if (mine && list.includes(mine)) sel.value = mine; }
+    const prev = $('#rk-ex').value;
+    const opts = () => list.map((n) => el('option', { value: n, text: n }));
+    $('#rk-ex').replaceChildren(...opts()); $('#cmp-ex').replaceChildren(...opts());
+    const mine = Rank.exerciseNames(workouts)[0];
+    const pick = list.includes(prev) ? prev : list.includes('Supino reto') ? 'Supino reto' : list.includes(mine) ? mine : list[0];
+    if (pick) { $('#rk-ex').value = pick; $('#cmp-ex').value = pick; }
+    $('#cmp-friend').replaceChildren(...rkFriends.map((f) => el('option', { value: f.tag, text: f.name })));
+    if (!rkFriends.some((f) => f.tag === cmpTag)) cmpTag = rkFriends[0] ? rkFriends[0].tag : null;
+    if (cmpTag) $('#cmp-friend').value = cmpTag;
     drawRanking();
+    renderCompare();
   }
-  function rkRow(e, i, val, sub) {
-    const inner = [el('span', { class: 'pos num', text: String(i + 1) }), img(e.avatar, e.name, 'avatar-sm'),
-      el('div', { class: 'who' }, el('div', { class: 'n', text: e.me ? e.name + ' (você)' : e.name }), el('div', { class: 's', text: sub })), val];
-    return e.me ? el('div', { class: 'rk me' }, inner) : el('button', { class: 'rk', type: 'button', 'aria-label': 'Abrir perfil de ' + e.name, onclick: () => openFriend(e.tag) }, inner);
+  function rkRow(e, i, a, b) {
+    const left = el('div', { class: 'rk-left' }, el('span', { class: 'rk-pos' + (i === 0 ? ' p1' : i === 1 ? ' p2' : ''), text: '#' + (i + 1) }),
+      img(e.avatar, e.name, 'avatar-sm'),
+      el('div', { class: 'rk-who' }, el('div', { class: 'n', text: e.me ? 'Você' + (e.example ? ' (exemplo)' : '') : e.name }), el('div', { class: 's', text: '@' + e.tag })));
+    const right = el('div', { class: 'rk-val' }, el('div', { class: 'a', text: a }), el('div', { class: 'b', text: b }));
+    return e.me ? el('div', { class: 'rk-row me' }, left, right)
+      : el('button', { class: 'rk-row' + (e.tag === cmpTag ? ' sel' : ''), type: 'button', 'aria-label': 'Comparar com ' + e.name, onclick: () => selectFriend(e.tag) }, left, right);
   }
   function drawRanking() {
     const box = $('#rk-list');
-    $('#rk-ex').hidden = rkMode === 'streak';
-    const meAvatar = profile.avatar || avatarSrc(profile.display_name, '#F97316');
+    $('#rk-pick').hidden = false; $('#rk-ex').hidden = rkMode === 'streak';
+    const meAvatar = profile.avatar || avatarSrc(profile.display_name, PURPLE);
     if (rkMode === 'streak') {
-      const entries = [{ me: true, name: profile.display_name, tag: profile.tag, avatar: meAvatar, info: Rank.streakInfo(workouts.map((w) => w.date)) }]
+      const entries = [{ me: true, name: profile.display_name, tag: profile.tag, avatar: meAvatar, info: Rank.streakInfo(myDates()) }]
         .concat(rkFriends.map((f) => ({ me: false, name: f.name, tag: f.tag, avatar: f.avatar || avatarSrc(f.name, f.color), info: Rank.streakInfo(f.dates || []) })))
         .sort((a, b) => b.info.streak - a.info.streak || b.info.thisWeek - a.info.thisWeek);
-      box.replaceChildren(...entries.map((e, i) => rkRow(e, i, el('div', { class: 'val2' }, String(e.info.streak), el('small', { text: ' sem' })),
-        'Esta semana: ' + e.info.thisWeek + ' de ' + Rank.STREAK_MIN + ' treinos')));
+      $('#rk-title').textContent = 'Ranking · Sequência';
+      $('#rk-chip').textContent = entries.length + ' atletas';
+      box.replaceChildren(...entries.map((e, i) => rkRow(e, i, e.info.streak + ' sem', 'Semana ' + e.info.thisWeek + '/' + Rank.STREAK_MIN)));
       return;
     }
     const ex = $('#rk-ex').value;
-    if (!ex) { box.replaceChildren(el('p', { class: 'empty', text: 'Sem exercícios para comparar. Salve um treino ou adicione amigos.' })); return; }
-    const entries = [{ me: true, name: profile.display_name, tag: profile.tag, avatar: meAvatar, stats: Rank.statsFromSessions(Rank.sessionsFor(workouts, ex)) }]
+    $('#rk-title').textContent = 'Ranking' + (ex ? ' · ' + ex : '');
+    if (!ex) { $('#rk-chip').textContent = ''; box.replaceChildren(el('p', { class: 'empty', text: 'Sem exercícios para comparar. Salve um treino ou adicione amigos.' })); return; }
+    const mine = myLifts(ex);
+    const entries = [{ me: true, example: mine.example, name: profile.display_name, tag: profile.tag, avatar: meAvatar, stats: Rank.statsFromSessions(mine.lifts) }]
       .concat(rkFriends.map((f) => ({ me: false, name: f.name, tag: f.tag, avatar: f.avatar || avatarSrc(f.name, f.color), stats: Rank.statsFromSessions(f.lifts[ex] || []) })));
     const ranked = Rank.rank(entries, rkMode);
+    $('#rk-chip').textContent = ranked.length + ' atletas';
     if (!ranked.length) { box.replaceChildren(el('p', { class: 'empty', text: 'Ninguém tem registro neste exercício ainda.' })); return; }
     const rows = ranked.map((e, i) => {
-      const s = e.stats;
-      const val = rkMode === 'points' ? el('div', { class: 'val2', text: String(s.points) }) : el('div', { class: 'val2' }, kgFmt(s.best1RM), el('small', { text: ' kg' }));
-      return rkRow(e, i, val, 'Melhor série ' + kgFmt(s.bestSet.kg) + ' kg × ' + s.bestSet.reps + (rkMode === 'points' ? '  |  1RM ' + kgFmt(s.best1RM) : '  |  ' + s.points + ' pts'));
+      const pts = Number(e.stats.points).toLocaleString('pt-BR') + ' pts', rm = '1RM ' + decimal(kgFmt(e.stats.best1RM)) + ' kg';
+      return rkRow(e, i, rkMode === 'points' ? pts : rm, rkMode === 'points' ? rm : pts);
     });
     if (!entries[0].stats) rows.push(el('p', { class: 'empty', text: 'Você ainda não tem registro neste exercício.' }));
     box.replaceChildren(...rows);
+  }
+  function selectFriend(tag) {
+    cmpTag = tag;
+    $('#cmp-friend').value = tag;
+    drawRanking();
+    renderCompare().then(() => { const c = $('#cmp-card'); if (!c.hidden) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); });
+  }
+
+  function cmpRing(label, me, fr, fmtv) {
+    const d = Rank.delta(me, fr), n = d == null ? null : Math.round(d);
+    const text = n == null ? '-' : (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n) + '%';
+    const max = Math.max(me, fr) || 1;
+    return el('div', { class: 'ring-card' },
+      Charts.dual({ outer: { value: fr, max, color: BLUE }, inner: { value: me, max, color: '#A855F7' }, center: text, tone: n == null || n === 0 ? '' : n > 0 ? 'up' : 'down', ariaLabel: label + ': você ' + fmtv(me) + ', amigo ' + fmtv(fr) }),
+      el('span', { class: 'label', text: label }), el('span', { class: 'sub', text: fmtv(me) + ' vs ' + fmtv(fr) }));
+  }
+  async function renderCompare() {
+    const card = $('#cmp-card'), fr = rkFriends.find((f) => f.tag === cmpTag), ex = $('#cmp-ex').value;
+    if (!fr || !ex) { card.hidden = true; return; }
+    card.hidden = false;
+    const mine = await mySeries(ex);
+    if (fr.tag !== cmpTag || ex !== $('#cmp-ex').value) return;
+    const starts = Rank.weekStarts(5);
+    const wMe = Rank.weekly(mine.sessions, starts), wFr = Rank.weekly((fr.history && fr.history[ex]) || [], starts);
+    const pick = cmpMetric === 'volume' ? (w) => w.volume : (w) => w.maxKg;
+    const first = fr.name.split(' ')[0];
+    $('#cmp-sub').textContent = 'Você vs. @' + fr.tag + ' · ' + ex;
+    $('#cmp-bname').textContent = first;
+    $('#cmp-card .lg.a').replaceChildren(el('i'), 'Você' + (mine.example ? ' (exemplo)' : ''));
+    $('#cmp-chart').replaceChildren(Charts.compare({ labels: ['Sem 1', 'Sem 2', 'Sem 3', 'Sem 4', 'Atual'], a: wMe.map(pick), b: wFr.map(pick),
+      ariaLabel: 'Evolução semanal de ' + (cmpMetric === 'volume' ? 'volume' : 'carga máxima') + ' em ' + ex + ': você contra ' + first }));
+    const sum = (a) => a.reduce((x, y) => x + y, 0);
+    const loadMe = Math.max(0, ...wMe.map((w) => w.maxKg || 0)), loadFr = Math.max(0, ...wFr.map((w) => w.maxKg || 0));
+    const setsMe = sum(wMe.map((w) => w.sets)), setsFr = sum(wFr.map((w) => w.sets));
+    const cMe = Math.round(sum(Rank.cardioWeekly(mine.cardio, starts))), cFr = Math.round(sum(Rank.cardioWeekly(fr.cardio || [], starts)));
+    $('#cmp-rings').replaceChildren(
+      cmpRing('Carga máx.', loadMe, loadFr, (v) => decimal(kgFmt(v)) + ' kg'),
+      cmpRing('Séries', setsMe, setsFr, (v) => String(v)),
+      cmpRing('Cardio', cMe, cFr, (v) => v + ' min'));
   }
 
   async function renderFriends() {
     const s = await API.listSocial();
     const lists = $('#fr-lists');
-    if (s.error) { lists.replaceChildren(); return; }
-    const person = (u, acts) => el('div', { class: 'rk' }, img(avatarSrc(u.name, u.color), u.name, 'avatar-sm'),
-      el('div', { class: 'who' }, el('div', { class: 'n', text: u.name }), el('div', { class: 's num', text: u.tag })), acts || null);
+    if (s.error) { lists.replaceChildren(); $('#feed-list').replaceChildren(); return; }
+    const person = (u, acts) => el('div', { class: 'rk-row' },
+      el('div', { class: 'rk-left' }, img(avatarSrc(u.name, u.color), u.name, 'avatar-sm'), el('div', { class: 'rk-who' }, el('div', { class: 'n', text: u.name }), el('div', { class: 's', text: '@' + u.tag }))), acts || null);
     const out = [];
     if (s.incoming.length) {
       out.push(el('h2', { text: 'Solicitações recebidas' }), ...s.incoming.map((u) => person(u, el('div', { class: 'acts' },
@@ -357,9 +432,21 @@
     s.friends.forEach((u) => {
       const rm = el('button', { class: 'btn-ghost danger', type: 'button', text: 'Remover', 'aria-label': 'Remover ' + u.name });
       confirmTap(rm, 'Confirmar', async () => { await API.removeFriend(u.tag); renderFriends(); });
-      out.push(person(u, el('div', { class: 'acts' }, el('button', { class: 'btn', type: 'button', text: 'Perfil', onclick: () => openFriend(u.tag) }), rm)));
+      out.push(person(u, el('div', { class: 'acts' },
+        el('button', { class: 'btn btn-primary', type: 'button', text: 'Comparar', 'aria-label': 'Comparar com ' + u.name, onclick: () => { cmpTag = u.tag; $('[data-group="social"] [data-sub="rank"]').click(); setTimeout(() => { const c = $('#cmp-card'); if (!c.hidden) c.scrollIntoView({ behavior: 'smooth', block: 'start' }); }, 400); } }),
+        el('button', { class: 'btn', type: 'button', text: 'Perfil', onclick: () => openFriend(u.tag) }), rm)));
     });
     lists.replaceChildren(...out);
+    renderFeed();
+  }
+  async function renderFeed() {
+    const box = $('#feed-list');
+    const items = await API.friendFeed();
+    if (!items.length) { box.replaceChildren(el('p', { class: 'empty', text: 'Nenhum treino de amigos por enquanto.' })); return; }
+    box.replaceChildren(...items.slice(0, 15).map((it) => el('button', { class: 'feed', type: 'button', 'aria-label': 'Abrir perfil de ' + it.name, onclick: () => openFriend(it.tag) },
+      el('div', { class: 'feed-head' }, img(it.avatar || avatarSrc(it.name, it.color), it.name, 'avatar-sm'), el('div', {}, el('div', { class: 'n', text: it.name }), el('div', { class: 'd', text: dateTime(it.date) }))),
+      el('div', { class: 'sum', text: it.exercises.length + ' exercícios | ' + kgFmt(it.volume) + ' kg' }),
+      it.exercises.slice(0, 3).map((e) => el('div', { class: 'ln' }, el('span', { text: e.name }), el('span', { class: 'num', text: kgFmt(e.best.kg) + ' kg × ' + e.best.reps }))))));
   }
   $('#fr-search').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -372,7 +459,7 @@
     const u = r.user;
     const label = { friend: 'Já é amigo', outgoing: 'Solicitação enviada', incoming: 'Quer ser seu amigo', none: null }[r.status];
     const act = label ? el('span', { class: 'muted', text: label }) : el('button', { class: 'btn btn-primary', type: 'button', 'aria-label': 'Enviar solicitação para ' + u.name, onclick: async () => { await API.sendRequest(u.tag); toast('Solicitação enviada'); out.replaceChildren(); $('#fr-tag').value = ''; renderFriends(); } }, icon('userplus', 18), 'Adicionar');
-    out.replaceChildren(el('div', { class: 'rk' }, img(avatarSrc(u.name, u.color), u.name, 'avatar-sm'), el('div', { class: 'who' }, el('div', { class: 'n', text: u.name }), el('div', { class: 's num', text: u.tag })), act));
+    out.replaceChildren(el('div', { class: 'rk-row' }, el('div', { class: 'rk-left' }, img(avatarSrc(u.name, u.color), u.name, 'avatar-sm'), el('div', { class: 'rk-who' }, el('div', { class: 'n', text: u.name }), el('div', { class: 's', text: '@' + u.tag }))), act));
   });
 
   /* ================= Treino: catálogo e rascunho ================= */
@@ -389,6 +476,7 @@
   async function ensureExercise(name) {
     if (!catalog.some((e) => e.name.toLowerCase() === name.toLowerCase())) await DB.put('exercises', { name, base: true });
   }
+  const exerciseId = (name) => { const r = catalog.find((e) => e.name.toLowerCase() === String(name).toLowerCase()); return r ? r.id : 'x-' + String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-'); };
 
   function addToWorkout(name) {
     if (W.exercises.some((e) => e.name.toLowerCase() === name.toLowerCase())) return false;
@@ -480,13 +568,18 @@
     if (!addToWorkout(ex.name)) return toast('Exercício já está no treino');
     saveDraft(); renderWorkout();
   });
+  // Cada série concluída é gravada na store `sets`, ligada a exercise_id e data.
   $('#w-save').addEventListener('click', async () => {
     const exs = W.exercises.map((e) => ({ name: e.name, sets: e.sets.filter((s) => s.done && s.kg >= 0 && s.kg <= Rank.MAX_KG && s.reps > 0 && s.reps <= Rank.MAX_REPS).map((s) => ({ kg: s.kg, reps: s.reps })) })).filter((e) => e.sets.length);
     if (!exs.length) return;
     const volume = exs.reduce((a, e) => a + e.sets.reduce((b, s) => b + s.kg * s.reps, 0), 0);
-    await DB.put('workouts', { type: 'workout', date: new Date().toISOString(), started_at: W.startedAt, duration_s: Math.round((Date.now() - new Date(W.startedAt).getTime()) / 1000), exercises: exs, volume, sync_status: 'pending' });
+    const date = new Date().toISOString();
+    const w = await DB.put('workouts', { type: 'workout', date, started_at: W.startedAt, duration_s: Math.round((Date.now() - new Date(W.startedAt).getTime()) / 1000), exercises: exs, volume, sync_status: 'pending' });
+    const list = [];
+    exs.forEach((e) => { const id = exerciseId(e.name); e.sets.forEach((s, i) => list.push({ id: w.id + ':' + id + ':' + i, exercise_id: id, exercise_name: e.name, workout_id: w.id, date, set_index: i, kg: s.kg, reps: s.reps })); });
+    await DB.addSets(list);
     W = { startedAt: null, exercises: [] };
-    saveDraft(); renderWorkout(); await loadWorkouts(); updateBadge();
+    saveDraft(); renderWorkout(); await loadData(); updateBadge();
     toast('Treino salvo');
     if (session) Sync.pushAll();
   });
@@ -494,7 +587,7 @@
 
   /* ================= Treino: montar sessão por equipamento ================= */
   const genEquip = new Set(P.EQUIP), genMuscle = new Set();
-  $('#gen-open').append(icon('wand', 18), 'Montar treino');
+  $('#gen-open').append(icon('bolt', 18), 'Montar treino');
   function genChips(host, list, selected) {
     host.replaceChildren(...list.map((n) => el('button', { class: 'chip', type: 'button', 'aria-pressed': String(selected.has(n)), text: n, onclick: (ev) => {
       if (selected.has(n)) selected.delete(n); else selected.add(n);
@@ -558,32 +651,84 @@
   autoBtn.setAttribute('aria-pressed', String(autoRest));
   autoBtn.addEventListener('click', () => { autoRest = !autoRest; store.set('bunker_auto', autoRest); autoBtn.setAttribute('aria-pressed', String(autoRest)); });
 
-  /* ================= Treino: evolução ================= */
-  $('#ev-ex').addEventListener('change', drawEvolution);
-  function renderEvolution() {
+  /* ================= Treino: desempenho (gráficos) ================= */
+  $('#pf-ex').addEventListener('change', drawPerformance);
+  document.querySelectorAll('#pf-metric button').forEach((b) => b.addEventListener('click', () => { pfMetric = b.dataset.metric; pressSeg($('#pf-metric'), b); drawPerformance(); }));
+
+  function renderPerformance() {
     const names = Rank.exerciseNames(workouts).sort((a, b) => a.localeCompare(b, 'pt-BR'));
-    const sel = $('#ev-ex'), prev = sel.value;
-    sel.hidden = !names.length;
+    const sel = $('#pf-ex'), prev = sel.value;
     sel.replaceChildren(...names.map((n) => el('option', { value: n, text: n })));
     if (names.includes(prev)) sel.value = prev;
-    drawEvolution();
+    drawPerformance();
+    drawWeekRings();
   }
-  function drawEvolution() {
-    const name = $('#ev-ex').value, body = $('#ev-body');
-    if (!name) { body.replaceChildren(el('p', { class: 'empty', text: 'Salve treinos para ver a curva de 1RM estimado e o volume por exercício.' })); return; }
-    const ser = Rank.series(workouts, name).slice(-20);
-    const st = Rank.statsFromSessions(Rank.sessionsFor(workouts, name));
-    const lbl = (d) => shortDate(d);
-    const card = (title, value, svg) => el('div', { class: 'panel' }, el('div', { class: 'chart-title' }, el('span', { class: 'label', text: title }), el('span', { class: 'num', text: value })), svg);
-    const m = (v, l) => el('div', { class: 'metric' }, el('div', { class: 'v', text: v }), el('div', { class: 'l label', text: l }));
-    const lastE = ser.length ? ser[ser.length - 1] : null;
-    body.replaceChildren(
-      card('1RM estimado (kg)', lastE ? kgFmt(lastE.e1rm) : '-', chart('line', ser.map((s) => ({ label: lbl(s.date), value: s.e1rm })), 'Curva de 1RM estimado de ' + name)),
-      card('Volume por treino (kg)', lastE ? kgFmt(lastE.volume) : '-', chart('bar', ser.map((s) => ({ label: lbl(s.date), value: s.volume })), 'Volume por treino de ' + name)),
-      el('div', { class: 'metrics' }, m(st ? kgFmt(st.best1RM) + ' kg' : '-', 'Melhor 1RM'), m(st ? String(st.sessions) : '0', 'Treinos'), m(st ? String(st.loadPR) : '0', 'Recordes de carga'), m(st ? kgFmt(st.bestKg) + ' kg' : '-', 'Maior carga')));
+  async function sessionsOf(name) {
+    const rec = catalog.find((e) => e.name === name);
+    const rows = rec ? await DB.setsFor(rec.id) : [];
+    const by = new Map();
+    rows.forEach((r) => { if (!by.has(r.workout_id)) by.set(r.workout_id, { date: r.date, sets: [] }); by.get(r.workout_id).sets.push({ kg: r.kg, reps: r.reps }); });
+    return [...by.values()];
+  }
+  const deltaTip = (cur, prev) => {
+    const d = Rank.delta(cur, prev);
+    if (d == null) return { text: 'Primeira sessão' };
+    return { text: (d > 0 ? '+' : d < 0 ? '−' : '') + decimal(Math.abs(d)) + '% vs sessão anterior', tone: d > 0 ? 'up' : d < 0 ? 'down' : '' };
+  };
+  async function drawPerformance() {
+    const box = $('#pf-chart'), name = $('#pf-ex').value;
+    $('#pf-ex').hidden = pfMetric === 'cardio' || !name;
+    let points = [], title = '', sub = '', value = '';
+    if (pfMetric === 'cardio') {
+      const rs = rounds.slice().sort((a, b) => (a.date < b.date ? -1 : 1)).map((r) => ({ r, m: Rank.cardioMinutes(r) })).filter((x) => x.m > 0).slice(-20);
+      title = 'Cardio / Rounds'; sub = 'Minutos de ação por sessão';
+      points = rs.map((x, i) => ({ label: shortDate(x.r.date), value: x.m, aria: shortDate(x.r.date) + ': ' + x.m + ' minutos',
+        tip: [dateTime(x.r.date), decimal(x.m) + ' min | ' + x.r.completed_rounds + '/' + x.r.rounds + ' rounds', deltaTip(x.m, i ? rs[i - 1].m : 0)] }));
+      if (points.length) value = decimal(points[points.length - 1].value) + ' min';
+    } else if (!name) {
+      box.replaceChildren(el('p', { class: 'empty', text: 'Salve treinos para ver a evolução por exercício.' }));
+      $('#pf-title').textContent = 'Desempenho'; $('#pf-sub').textContent = ''; $('#pf-value').textContent = '';
+      return;
+    } else {
+      const ms = Rank.sessionMetrics(await sessionsOf(name)).slice(-20);
+      if (name !== $('#pf-ex').value) return;
+      if (pfMetric === 'load') {
+        title = 'Carga máxima'; sub = name;
+        points = ms.map((m, i) => ({ label: shortDate(m.date), value: m.maxKg, aria: shortDate(m.date) + ': ' + m.maxKg + ' kg',
+          tip: [dateTime(m.date), 'Carga ' + decimal(m.maxKg) + ' kg × ' + m.repsAtMax + ' reps', deltaTip(m.maxKg, i ? ms[i - 1].maxKg : 0)] }));
+        if (points.length) value = decimal(points[points.length - 1].value) + ' kg';
+      } else {
+        title = 'Séries / Volume total'; sub = name;
+        points = ms.map((m, i) => ({ label: shortDate(m.date), value: m.volume, aria: shortDate(m.date) + ': ' + m.volume + ' kg de volume',
+          tip: [dateTime(m.date), m.sets + ' séries | ' + Number(m.volume).toLocaleString('pt-BR') + ' kg', deltaTip(m.volume, i ? ms[i - 1].volume : 0)] }));
+        if (points.length) value = Number(points[points.length - 1].value).toLocaleString('pt-BR') + ' kg';
+      }
+    }
+    $('#pf-title').textContent = title; $('#pf-sub').textContent = sub; $('#pf-value').textContent = value;
+    box.replaceChildren(Charts.area({ points, ariaLabel: title + (sub ? ' de ' + sub : '') + '. Toque em um ponto para ver os detalhes.' }));
   }
 
-  /* ================= Rounds ================= */
+  function drawWeekRings() {
+    const ws = Rank.weekSummary(workouts, rounds), goal = store.get('bunker_goal', 40);
+    const dot = (color, name, v) => { const i = el('i'); i.style.background = color; return el('span', {}, i, el('em', { text: name }), el('b', { text: v })); };
+    const total = ws.strength + ws.cardio;
+    const card1 = el('div', { class: 'ring-card' }, el('span', { class: 'label', text: 'Força vs Cardio' }),
+      Charts.donut({ size: 'lg', segments: [{ value: ws.strength, color: PURPLE }, { value: ws.cardio, color: BLUE }], center: total ? Math.round((ws.strength / total) * 100) + '%' : '0%', ariaLabel: 'Esta semana: ' + ws.strength + ' minutos de força e ' + ws.cardio + ' de cardio' }),
+      el('div', { class: 'ring-legend' }, dot(PURPLE, 'Força', ws.strength + ' min'), dot(BLUE, 'Cardio', ws.cardio + ' min')));
+    const entries = Object.entries(ws.by).sort((a, b) => b[1] - a[1]);
+    const top = entries.slice(0, 4), others = entries.slice(4).reduce((a, [, n]) => a + n, 0);
+    const segs = top.map(([n, v], i) => ({ name: n, value: v, color: RING_COLORS[i] }));
+    if (others) segs.push({ name: 'Outros', value: others, color: RING_COLORS[4] });
+    const pct = Math.round((ws.sets / goal) * 100);
+    const goalBtn = el('button', { class: 'chip sm', type: 'button', 'aria-label': 'Meta semanal de ' + goal + ' séries. Toque para alterar', text: 'Meta ' + goal, onclick: () => { const g = [20, 30, 40, 50, 60]; store.set('bunker_goal', g[(g.indexOf(goal) + 1) % g.length] || 40); drawWeekRings(); } });
+    const card2 = el('div', { class: 'ring-card' }, el('span', { class: 'label', text: 'Séries da semana' }),
+      Charts.donut({ size: 'lg', segments: segs, center: pct + '%', tone: pct >= 100 ? 'up' : '', ariaLabel: ws.sets + ' séries concluídas, ' + pct + '% da meta semanal' }),
+      el('div', { class: 'ring-legend' }, segs.length ? segs.map((s) => dot(s.color, s.name, String(s.value))) : [el('span', {}, el('em', { text: 'Nenhuma série esta semana' }))]),
+      goalBtn);
+    $('#pf-rings').replaceChildren(card1, card2);
+  }
+
+  /* ================= Rounds / Cardio ================= */
   const PRESETS = [
     { name: '3×2m Boxe', rounds: 3, work: 120, rest: 60 },
     { name: '3×3m Pro', rounds: 3, work: 180, rest: 60 },
@@ -618,8 +763,10 @@
     if (!s) return;
     if (finished) s.completed = cfg.rounds;
     if (s.completed > 0) {
-      await DB.put('rounds', { type: 'rounds', date: s.start, preset: cfg.name, rounds: cfg.rounds, work_s: cfg.work, rest_s: cfg.rest, completed_rounds: s.completed, finished: !!finished, duration_s: Math.round((Date.now() - new Date(s.start).getTime()) / 1000), sync_status: 'pending' });
-      updateBadge();
+      const rec = { type: 'rounds', exercise_id: DB.CARDIO_ID, date: s.start, preset: cfg.name, rounds: cfg.rounds, work_s: cfg.work, rest_s: cfg.rest, completed_rounds: s.completed, finished: !!finished, duration_s: Math.round((Date.now() - new Date(s.start).getTime()) / 1000), sync_status: 'pending' };
+      rec.minutes = Rank.cardioMinutes(rec);
+      await DB.put('rounds', rec);
+      await loadData(); updateBadge();
       toast(finished ? 'Sessão concluída e salva' : 'Sessão salva');
     } else toast('Sessão descartada (nenhum round concluído)');
   }
@@ -659,7 +806,7 @@
       else body.append(el('p', { text: r.finished ? 'Sessão completa' : 'Encerrada antes do fim' }));
       body.append(el('p', { text: 'Duração ' + fmt((r.duration_s || 0) * 1000) + '  |  Sync: ' + r.sync_status }));
       const del = el('button', { class: 'btn-ghost danger', type: 'button', text: 'Excluir' });
-      confirmTap(del, 'Confirmar exclusão', async () => { await DB.remove(isW ? 'workouts' : 'rounds', r.id); await loadWorkouts(); renderHistory(); updateBadge(); });
+      confirmTap(del, 'Confirmar exclusão', async () => { await DB.remove(isW ? 'workouts' : 'rounds', r.id); if (isW) await DB.removeSetsOfWorkout(r.id); await loadData(); renderHistory(); updateBadge(); });
       body.append(del);
       const head = el('button', { type: 'button', 'aria-expanded': 'false' }, el('div', { class: 't', text: isW ? 'Treino de musculação' : 'Rounds: ' + r.preset }), el('div', { class: 'd', text: dateTime(r.date) }), el('div', { class: 'd', text: sum }));
       head.addEventListener('click', () => { body.hidden = !body.hidden; head.setAttribute('aria-expanded', String(!body.hidden)); });
@@ -672,7 +819,7 @@
     try {
       await DB.seed(); await refreshCatalog();
       for (const e of P.CATALOG) await ensureExercise(e.name);
-      await refreshCatalog(); await loadProfile(); await loadWorkouts();
+      await refreshCatalog(); await DB.backfillSets(); await loadProfile(); await loadData();
       await API.init(); session = API.getSession();
       Sync.configure({ url: 'https://tymlptebtyxvesxzmwvc.supabase.co/rest/v1/', anonKey: 'sb_publishable__Gt-pkfnCV1G42lf_SHMDA_iqwICYaZ', getToken: API.getSyncToken });
       const cb = await API.spotifyCallback();

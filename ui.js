@@ -37,10 +37,17 @@ const BunkerUI = (() => {
     search: ['M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14z', 'M20 20l-4-4'],
     logout: ['M10 4H5v16h5', 'M15 8l4 4-4 4', 'M19 12H9'],
     chevron: ['M6 15l6-6 6 6'],
+    bolt: ['M13 3L5 14h6l-1 7 8-11h-6z'],
+    dumbbell: ['M6 8v8', 'M3 10v4', 'M18 8v8', 'M21 10v4', 'M6 12h12'],
+    timer: ['M12 21a8 8 0 1 0 0-16 8 8 0 0 0 0 16z', 'M12 9v4l2 2', 'M10 2h4'],
+    group: ['M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7z', 'M2.5 20a6.5 6.5 0 0 1 13 0', 'M16 4.5a3.5 3.5 0 0 1 0 6.5', 'M18.5 14.5A6.5 6.5 0 0 1 21.5 20'],
+    person: ['M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8z', 'M4 21a8 8 0 0 1 16 0'],
+    leaderboard: ['M5 20V11', 'M12 20V4', 'M19 20v-7'],
+    eq: ['M5 10v4', 'M9 6v12', 'M13 9v6', 'M17 4v16', 'M21 11v2'],
     wand: ['M4 20L15 9', 'M15 9l2-4 2 4 4 2-4 2-2 4-2-4z']
   };
-  function icon(name, size) {
-    const s = svgEl('svg', { viewBox: '0 0 24 24', width: size || 20, height: size || 20, fill: 'none', stroke: 'currentColor', 'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
+  function icon(name, size, filled) {
+    const s = svgEl('svg', { viewBox: '0 0 24 24', width: size || 20, height: size || 20, fill: filled ? 'currentColor' : 'none', stroke: 'currentColor', 'stroke-width': '1.75', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' });
     (ICONS[name] || []).forEach((d) => s.append(svgEl('path', { d })));
     return s;
   }
@@ -55,11 +62,11 @@ const BunkerUI = (() => {
   }
 
   // Imagens geradas localmente (conteúdo confiável; o texto do usuário é reduzido a 1 caractere [A-Z0-9?]).
-  const okColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c : '#FF5A1F');
+  const okColor = (c) => (/^#[0-9a-fA-F]{6}$/.test(c || '') ? c : '#8B5CF6');
   function avatarSrc(name, color) {
     const m = /[\p{L}\p{N}]/u.exec(String(name || ''));
     const ch = m && /[A-Za-z0-9]/.test(m[0]) ? m[0].toUpperCase() : '?';
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#181B22"/><rect width="96" height="4" fill="' + okColor(color) + '"/><text x="48" y="63" text-anchor="middle" font-family="monospace" font-size="44" font-weight="700" fill="#F3F4F6">' + ch + '</text></svg>';
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#15151F"/><rect width="96" height="4" fill="' + okColor(color) + '"/><text x="48" y="63" text-anchor="middle" font-family="monospace" font-size="44" font-weight="700" fill="#F3F4F6">' + ch + '</text></svg>';
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   }
   function coverSrc(color, seed) {
@@ -70,7 +77,7 @@ const BunkerUI = (() => {
       const h = 20 + Math.floor((r / 233280) * 56);
       bars += '<rect x="' + (10 + i * 10) + '" y="' + (86 - h) + '" width="6" height="' + h + '" fill="' + c + '"/>';
     }
-    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#181B22"/>' + bars + '</svg>';
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" fill="#15151F"/>' + bars + '</svg>';
     return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
   }
   // Só aceita data: de imagem (geradas/processadas aqui) ou https dos CDNs oficiais do Spotify.
@@ -90,34 +97,6 @@ const BunkerUI = (() => {
     return i;
   }
 
-
-  // Gráficos SVG puros. pts: [{label, value}]. kind: 'line' | 'bar'.
-  function chart(kind, pts, label) {
-    const W = 320, H = 150, L = 38, R = 8, T = 10, B = 22;
-    const s = svgEl('svg', { viewBox: '0 0 ' + W + ' ' + H, class: 'chart', role: 'img', 'aria-label': label });
-    const txt = (x, y, t, anchor) => { const n = svgEl('text', { x, y, 'text-anchor': anchor, class: 'c-lbl' }); n.textContent = t; return n; };
-    if (!pts.length) { s.append(txt(W / 2, H / 2, 'Sem dados ainda', 'middle')); return s; }
-    const vals = pts.map((p) => p.value);
-    let lo = kind === 'bar' ? 0 : Math.min(...vals), hi = Math.max(...vals);
-    if (kind !== 'bar') { const pad = (hi - lo) * 0.15 || hi * 0.1 || 1; lo = Math.max(0, lo - pad); hi += pad; }
-    if (hi === lo) hi = lo + 1;
-    const y = (v) => T + (H - T - B) * (1 - (v - lo) / (hi - lo));
-    const span = W - L - R, n = pts.length;
-    const px = pts.map((p, i) => (kind === 'bar' ? L + ((i + 0.5) * span) / n : L + (n === 1 ? span / 2 : (i * span) / (n - 1))));
-    [lo, (lo + hi) / 2, hi].forEach((v) => {
-      s.append(svgEl('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: 'c-grid' }), txt(L - 5, y(v) + 3, String(Math.round(v)), 'end'));
-    });
-    if (kind === 'bar') {
-      const bw = Math.min(22, (span / n) * 0.6);
-      pts.forEach((p, i) => s.append(svgEl('rect', { x: px[i] - bw / 2, y: y(p.value), width: bw, height: Math.max(1, y(lo) - y(p.value)), class: 'c-bar' })));
-    } else {
-      s.append(svgEl('polyline', { points: pts.map((p, i) => px[i].toFixed(1) + ',' + y(p.value).toFixed(1)).join(' '), class: 'c-line' }));
-      pts.forEach((p, i) => s.append(svgEl('circle', { cx: px[i], cy: y(p.value), r: i === n - 1 ? 4 : 2.5, class: i === n - 1 ? 'c-dot last' : 'c-dot' })));
-    }
-    s.append(txt(px[0], H - 6, pts[0].label, n === 1 ? 'middle' : 'start'));
-    if (n > 1) s.append(txt(px[n - 1], H - 6, pts[n - 1].label, 'end'));
-    return s;
-  }
 
   let toastT;
   function toast(msg) {
@@ -145,9 +124,10 @@ const BunkerUI = (() => {
       const ok = document.execCommand('copy'); ta.remove(); return ok;
     } catch (e) { return false; }
   }
+  const tons = (n) => (n >= 1000 ? (n / 1000).toLocaleString('pt-BR', { maximumFractionDigits: 1 }) + 't' : Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 0 }) + ' kg');
   const kg = (n) => Number(n).toLocaleString('pt-BR', { maximumFractionDigits: 1 });
   const shortDate = (iso) => new Date(iso).toLocaleDateString('pt-BR', { day: '2-digit', month: 'short' });
   const dateTime = (iso) => new Date(iso).toLocaleString('pt-BR', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-  return Object.freeze({ el, icon, googleG, avatarSrc, coverSrc, img, chart, toast, confirmTap, copyText, kg, shortDate, dateTime });
+  return Object.freeze({ el, icon, googleG, avatarSrc, coverSrc, img, toast, confirmTap, copyText, kg, tons, shortDate, dateTime });
 })();

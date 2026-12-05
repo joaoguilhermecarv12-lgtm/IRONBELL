@@ -1,7 +1,7 @@
 // Cache-First apenas para arquivos do próprio app e fontes. Nunca intercepta APIs (Spotify, Supabase).
 // Ao alterar qualquer arquivo estático, incremente VERSION.
-const VERSION = 'bunker-v4';
-const ASSETS = ['./', 'index.html', 'style.css', 'ui.js', 'db.js', 'timer.js', 'ranking-engine.js', 'progression.js', 'api.js', 'sync.js', 'app.js', 'manifest.json', 'icon.svg'];
+const VERSION = 'bunker-v5';
+const ASSETS = ['./', 'index.html', 'style.css', 'ui.js', 'db.js', 'timer.js', 'ranking-engine.js', 'progression.js', 'charts.js', 'api.js', 'sync.js', 'app.js', 'manifest.json', 'icon.svg'];
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
 
 self.addEventListener('install', (e) => {

@@ -6,19 +6,22 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.scdn.co https://*.spotifycdn.com; connect-src 'self' https://open.spotify.com https://accounts.spotify.com https://api.spotify.com https://*.supabase.co; frame-src https://open.spotify.com; media-src 'none'; object-src 'none'; base-uri 'none'; form-action 'self'; manifest-src 'self'; worker-src 'self'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <title>Bunker</title>
-<meta name="theme-color" content="#0B0D10">
+<meta name="theme-color" content="#050508">
 <link rel="manifest" href="manifest.json">
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
 <div class="app">
   <header class="top">
-    <h1>Bunker</h1>
+    <div class="brand">
+      <span class="logo"><svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" aria-hidden="true"><path d="M13 3L5 14h6l-1 7 8-11h-6z"/></svg></span>
+      <span class="brand-name">Bunker</span>
+    </div>
     <span id="sync-badge" class="badge" title="Dados salvos neste aparelho"><i></i>Offline Ready<b id="pending" class="num"></b></span>
   </header>
 
@@ -27,12 +30,12 @@
     <section id="tab-treino" class="tab" aria-label="Treino">
       <div class="seg" data-group="treino" role="group" aria-label="Treino">
         <button type="button" data-sub="sessao" aria-pressed="true">Sessão</button>
-        <button type="button" data-sub="evolucao" aria-pressed="false">Evolução</button>
+        <button type="button" data-sub="desempenho" aria-pressed="false">Desempenho</button>
         <button type="button" data-sub="historico" aria-pressed="false">Histórico</button>
       </div>
 
       <div id="sub-sessao" data-group="treino">
-        <div class="panel">
+        <div class="card">
           <div class="row">
             <select id="ex-select" class="field" aria-label="Exercício"></select>
             <button id="ex-add" class="btn btn-primary" type="button">Adicionar</button>
@@ -46,7 +49,7 @@
 
         <div id="workout-list"></div>
 
-        <div class="panel summary">
+        <div class="card summary">
           <div class="vol"><span class="label">Volume total</span><output id="volume" class="num">0 kg</output></div>
           <div class="row">
             <button id="w-discard" class="btn" type="button">Descartar</button>
@@ -55,9 +58,21 @@
         </div>
       </div>
 
-      <div id="sub-evolucao" data-group="treino" hidden>
-        <select id="ev-ex" class="field" aria-label="Exercício para o gráfico"></select>
-        <div id="ev-body"></div>
+      <div id="sub-desempenho" data-group="treino" hidden>
+        <div class="card">
+          <header class="card-head">
+            <div><h2 id="pf-title" class="title">Carga máxima</h2><p id="pf-sub" class="muted"></p></div>
+            <span id="pf-value" class="chip-val num"></span>
+          </header>
+          <select id="pf-ex" class="field" aria-label="Exercício"></select>
+          <div class="seg slim" id="pf-metric" role="group" aria-label="Métrica">
+            <button type="button" data-metric="load" aria-pressed="true">Carga (kg)</button>
+            <button type="button" data-metric="volume" aria-pressed="false">Séries / Volume</button>
+            <button type="button" data-metric="cardio" aria-pressed="false">Cardio (min)</button>
+          </div>
+          <div id="pf-chart" class="inner"></div>
+        </div>
+        <div id="pf-rings" class="grid2"></div>
       </div>
 
       <div id="sub-historico" data-group="treino" hidden>
@@ -67,7 +82,7 @@
 
     <!-- ROUNDS -->
     <section id="tab-rounds" class="tab" aria-label="Rounds" hidden>
-      <fieldset id="r-config" class="panel cfg">
+      <fieldset id="r-config" class="card cfg">
         <div id="presets" class="presets"></div>
         <div class="custom">
           <label>Rounds<input id="c-rounds" class="field num" type="number" inputmode="numeric" min="1" max="99" value="3"></label>
@@ -92,34 +107,61 @@
 
     <!-- SOCIAL -->
     <section id="tab-social" class="tab" aria-label="Social" hidden>
-      <div id="sc-gate" class="panel gate" hidden>
-        <p>Feed, ranking e amigos precisam de uma conta. Treino e Rounds continuam funcionando sem ela.</p>
-        <button id="sc-login" class="btn btn-primary" type="button">Entrar</button>
+      <div id="sc-gate" class="card gate" hidden>
+        <p>Ranking, comparações e amigos precisam de uma conta. Treino e Rounds continuam funcionando sem ela.</p>
+        <button id="sc-login" class="btn btn-primary wide" type="button">Entrar</button>
+        <button id="sc-demo-start" class="btn wide" type="button">Explorar com dados de demonstração</button>
       </div>
+      <div id="sc-demo" class="demo-banner" hidden>
+        <span>Modo demonstração: amigos e histórico fictícios</span>
+        <button id="sc-demo-exit" class="btn-ghost" type="button">Sair</button>
+      </div>
+
       <div id="sc-body">
-        <div class="seg" data-group="social" role="group" aria-label="Social">
-          <button type="button" data-sub="feed" aria-pressed="true">Feed</button>
-          <button type="button" data-sub="rank" aria-pressed="false">Ranking</button>
+        <div class="seg seg-icons" data-group="social" role="group" aria-label="Visualização social">
+          <button type="button" data-sub="rank" aria-pressed="true">Ranking</button>
           <button type="button" data-sub="amigos" aria-pressed="false">Amigos</button>
         </div>
 
-        <div id="sub-feed" data-group="social"><div id="feed-list"></div></div>
+        <div id="sub-rank" data-group="social">
+          <section id="rk-card" class="card">
+            <header class="card-head">
+              <div><h1 id="rk-title" class="title">Ranking</h1><p class="muted">Bunker Points &amp; 1RM estimado</p></div>
+              <span id="rk-chip" class="chip-val num"></span>
+            </header>
+            <div class="row" id="rk-pick">
+              <select id="rk-ex" class="field" aria-label="Exercício do ranking"></select>
+              <button id="rk-info" class="btn btn-icon" type="button" aria-label="Como a pontuação funciona"></button>
+            </div>
+            <div class="seg slim" id="rk-mode" role="group" aria-label="Critério">
+              <button type="button" data-mode="points" aria-pressed="true">Pontos</button>
+              <button type="button" data-mode="rm" aria-pressed="false">1RM</button>
+              <button type="button" data-mode="streak" aria-pressed="false">Sequência</button>
+            </div>
+            <div id="rk-list"></div>
+          </section>
 
-        <div id="sub-rank" data-group="social" hidden>
-          <div class="row" id="rk-pick">
-            <select id="rk-ex" class="field" aria-label="Exercício do ranking"></select>
-            <button id="rk-info" class="btn btn-icon" type="button" aria-label="Como a pontuação funciona"></button>
-          </div>
-          <div class="seg" id="rk-mode" role="group" aria-label="Critério">
-            <button type="button" data-mode="points" aria-pressed="true">Pontos</button>
-            <button type="button" data-mode="rm" aria-pressed="false">1RM</button>
-            <button type="button" data-mode="streak" aria-pressed="false">Sequência</button>
-          </div>
-          <div id="rk-list"></div>
+          <section id="cmp-card" class="card" hidden>
+            <header class="card-head">
+              <div><h2 class="title">Comparação Direta</h2><p id="cmp-sub" class="muted"></p></div>
+              <div class="legend"><span class="lg a"><i></i>Você</span><span class="lg b"><i></i><span id="cmp-bname">Amigo</span></span></div>
+            </header>
+            <div class="row">
+              <select id="cmp-friend" class="field" aria-label="Amigo"></select>
+              <select id="cmp-ex" class="field" aria-label="Exercício da comparação"></select>
+            </div>
+            <div class="seg slim" id="cmp-metric" role="group" aria-label="Métrica da comparação">
+              <button type="button" data-metric="load" aria-pressed="true">Carga (kg)</button>
+              <button type="button" data-metric="volume" aria-pressed="false">Volume (kg)</button>
+            </div>
+            <div id="cmp-chart" class="inner"></div>
+            <div id="cmp-rings" class="rings3"></div>
+            <button id="cmp-profile" class="btn wide" type="button">Ver perfil</button>
+          </section>
         </div>
 
         <div id="sub-amigos" data-group="social" hidden>
-          <form id="fr-search" class="panel" autocomplete="off">
+          <form id="fr-search" class="card" autocomplete="off">
             <div class="row">
               <input id="fr-tag" class="field" type="text" maxlength="17" placeholder="nome#1234" aria-label="Tag do amigo" autocapitalize="none" spellcheck="false">
               <button class="btn btn-primary" type="submit">Buscar</button>
@@ -127,6 +169,8 @@
             <div id="fr-result"></div>
           </form>
           <div id="fr-lists"></div>
+          <h2>Atividade dos amigos</h2>
+          <div id="feed-list"></div>
         </div>
       </div>
     </section>
@@ -158,8 +202,9 @@
   </div>
 </div>
 
+<!-- Navegação flutuante (Liquid Glass) -->
 <nav class="nav" aria-label="Navegação principal">
-  <div class="nav-in" role="tablist">
+  <div class="nav-grid" role="tablist">
     <button type="button" role="tab" data-tab="treino" aria-selected="true">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8v8M3 10v4M18 8v8M21 10v4M6 12h12"/></svg>
       <span>Treino</span>
@@ -196,7 +241,7 @@
 <dialog id="auth-dlg" aria-labelledby="auth-title">
   <div class="dlg-body">
     <div class="dlg-head"><h2 id="auth-title">Entrar no Bunker</h2><button class="btn-ghost" type="button" data-close aria-label="Fechar">Fechar</button></div>
-    <p class="muted">Feed, ranking, amigos e sincronização precisam de conta. Treino e Rounds funcionam sem ela.</p>
+    <p class="muted">Ranking, amigos e sincronização precisam de conta. Treino e Rounds funcionam sem ela.</p>
     <button id="au-google" class="btn g-btn" type="button"><span id="au-g-icon"></span>Continuar com Google</button>
     <p class="or muted">ou</p>
     <form id="auth-form" autocomplete="on" novalidate>
@@ -224,6 +269,7 @@
       <li><b class="num">15%</b> da soma dos 1RM estimados das 3 melhores séries, arredondado.</li>
     </ul>
     <p><b>Sequência</b> conta semanas seguidas (segunda a domingo) com pelo menos 2 treinos salvos. A semana em andamento só entra na conta quando a meta é atingida, e não quebra a sequência antes de terminar.</p>
+    <p><b>Comparação direta</b> usa as últimas 5 semanas: carga máxima, total de séries e minutos de cardio (rounds concluídos x tempo de ação). O anel externo é o amigo, o interno é você, e o número central é a diferença percentual a seu favor ou contra.</p>
     <p class="muted">Recordes só contam a partir do segundo treino com o exercício. Séries acima de 1000 kg ou 100 repetições são ignoradas.</p>
   </div>
 </dialog>
@@ -239,12 +285,13 @@
 <div id="toast" role="status" aria-live="polite"></div>
 
 <script src="ui.js"></script>
+<script src="ranking-engine.js"></script>
 <script src="db.js"></script>
 <script src="timer.js"></script>
-<script src="ranking-engine.js"></script>
 <script src="progression.js"></script>
-<script src="sync.js"></script>
+<script src="charts.js"></script>
 <script src="api.js"></script>
+<script src="sync.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

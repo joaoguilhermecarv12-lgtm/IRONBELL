@@ -20,6 +20,7 @@ const BunkerAPI = (() => {
   const isUuid = (s) => typeof s === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s);
   const str = (v, max) => (typeof v === 'string' ? v.trim().slice(0, max) : '');
 
+  let demo = false; // modo demonstração: amigos fictícios locais, nenhuma chamada de rede
   let auth = null; // { access, refresh, exp, uid, provider }
   let accessToken = null; // token do Spotify, também só em memória
   let authBusy = false, fails = 0, lockUntil = 0, refreshing = null;
@@ -33,6 +34,7 @@ const BunkerAPI = (() => {
 
   /* ================= Auth (Supabase) ================= */
   function setAuth(j, uid, provider) {
+    demo = false;
     auth = { access: j.access_token, refresh: j.refresh_token, exp: Date.now() + (Number(j.expires_in) || 3600) * 1000, uid, provider };
   }
   function clearAuth() { auth = null; tagCache.clear(); avatarCache.clear(); }
@@ -220,7 +222,7 @@ const BunkerAPI = (() => {
   }
 
   /* ================= Social (bunker_profiles, friendships, bunker_workouts) ================= */
-  const needAuth = () => !auth;
+  const needAuth = () => !auth && !demo;
   const TAG_RE = /^[A-Za-z0-9]{1,12}#\d{4}$/;
   const colorFor = (tag) => COLORS[[...tag].reduce((a, c) => a + c.charCodeAt(0), 0) % COLORS.length];
   const brief = (row) => {
@@ -324,6 +326,33 @@ const BunkerAPI = (() => {
     avatarCache.set(uid, out);
     return out;
   }
+  async function roundsOf(ids) {
+    const safe = ids.filter(isUuid);
+    if (!safe.length) return [];
+    const r = await rest('GET', 'bunker_rounds', { select: 'user_id,date,payload', user_id: 'in.(' + safe.join(',') + ')', order: 'date.asc', limit: '500' });
+    return r.ok && Array.isArray(r.data) ? r.data : [];
+  }
+  // Minutos ativos de cardio: rounds concluídos x tempo de ação, com tetos de plausibilidade.
+  function cleanRound(r) {
+    const pl = r && r.payload && typeof r.payload === 'object' ? r.payload : null, date = validIso(r && r.date);
+    if (!pl || !date) return null;
+    const rounds = Math.min(99, Math.max(0, Number(pl.completed_rounds) || 0)), work = Math.min(3600, Math.max(0, Number(pl.work_s) || 0));
+    const minutes = Math.round(Math.min(600, (rounds * work) / 60) * 10) / 10;
+    return minutes > 0 ? { date, minutes } : null;
+  }
+  function buildHistory(rows) {
+    const h = Object.create(null);
+    rows.forEach((r) => {
+      const date = validIso(r && r.date);
+      const exs = r && r.payload && Array.isArray(r.payload.exercises) ? r.payload.exercises.slice(0, 50) : [];
+      if (!date) return;
+      exs.forEach((e) => {
+        const name = str(e && e.name, 40), sets = cleanSets(e && e.sets);
+        if (name && name !== '__proto__' && sets.length) (h[name] = h[name] || []).push({ date, sets });
+      });
+    });
+    return h;
+  }
   async function workoutsOf(ids) {
     const safe = ids.filter(isUuid);
     if (!safe.length) return [];
@@ -331,7 +360,7 @@ const BunkerAPI = (() => {
     return r.ok && Array.isArray(r.data) ? r.data : [];
   }
   async function buildPublic(ids) {
-    const [profiles, workouts] = await Promise.all([profilesByIds(ids), workoutsOf(ids)]);
+    const [profiles, workouts, rounds] = await Promise.all([profilesByIds(ids), workoutsOf(ids), roundsOf(ids)]);
     const avatars = await Promise.all(ids.map(fetchAvatar));
     const out = [];
     ids.forEach((id, i) => {
@@ -341,12 +370,106 @@ const BunkerAPI = (() => {
       const mine = workouts.filter((w) => typeof w.user_id === 'string' && w.user_id.toLowerCase() === id);
       p.lifts = buildLifts(mine);
       p.dates = mine.map((w) => validIso(w.date)).filter(Boolean);
+      p.history = buildHistory(mine);
+      p.cardio = rounds.filter((r) => typeof r.user_id === 'string' && r.user_id.toLowerCase() === id).map(cleanRound).filter(Boolean);
       out.push(p);
     });
     return out;
   }
 
+  /* ================= Demonstração (dados fictícios locais) ================= */
+  const rng = (seed) => { let s = seed >>> 0; return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296; };
+  // Seis semanas de treinos (terça e quinta) e cardio (quarta e sábado), com subidas e descidas de carga.
+  function demoData(seed, lifts, cardioBase) {
+    const r = rng(seed), now = Date.now();
+    const mon = new Date(now); mon.setHours(12, 0, 0, 0); mon.setDate(mon.getDate() - ((mon.getDay() + 6) % 7));
+    const workouts = [], cardio = [];
+    let j = 0;
+    for (let w = 5; w >= 0; w--) {
+      [1, 3].forEach((d) => {
+        const date = new Date(mon.getTime() + (d - w * 7) * 864e5);
+        if (date.getTime() > now) return;
+        const exercises = Object.entries(lifts).map(([name, [base, step]]) => {
+          const load = Math.max(2.5, Math.round((base + step * j * 0.45 + (r() - 0.5) * step * 2.4) / 2.5) * 2.5);
+          const r0 = 6 + Math.floor(r() * 6);
+          return { name, sets: [{ kg: load, reps: r0 }, { kg: load, reps: Math.max(4, r0 - 1) }, { kg: Math.max(2.5, load - step), reps: r0 + 1 }] };
+        });
+        workouts.push({ date: date.toISOString(), exercises });
+        j++;
+      });
+      [2, 5].forEach((d) => {
+        const date = new Date(mon.getTime() + (d - w * 7) * 864e5);
+        if (date.getTime() <= now) cardio.push({ date: date.toISOString(), minutes: Math.max(4, Math.round(cardioBase / 2 + (r() - 0.5) * 9)) });
+      });
+    }
+    return { workouts, cardio };
+  }
+  function demoIndex(workouts) {
+    const history = Object.create(null), lifts = Object.create(null);
+    workouts.forEach((w) => w.exercises.forEach((e) => {
+      (history[e.name] = history[e.name] || []).push({ date: w.date, sets: e.sets });
+      (lifts[e.name] = lifts[e.name] || []).push(e.sets);
+    }));
+    return { history, lifts };
+  }
+  const pl = (title, owner) => ({ kind: 'playlist', title, sub: 'Playlist de ' + owner, url: null, id: null, cover: null });
+  const DEMO_USERS = [
+    { tag: 'marcus#3318', name: 'Marcus Silva', focus: 'Boxe', color: '#38BDF8', seed: 11, cardio: 34,
+      bio: 'Boxe três vezes por semana e barra fixa nos outros dias.', playlist: pl('Três minutos', 'Marcus Silva'),
+      lifts: { 'Supino reto': [80, 2.5], 'Remada curvada': [70, 2.5], 'Barra fixa': [10, 2.5] },
+      tracks: [{ name: 'Sino de Aço', artist: 'Corda Dupla' }, { name: 'Guarda Alta', artist: 'Sombra no Saco' }, { name: 'Round Doze', artist: 'Cotovelo' }] },
+    { tag: 'lucas#1042', name: 'Lucas Rocha', focus: 'Força', color: '#8B5CF6', seed: 23, cardio: 14,
+      bio: 'Agachamento antes de tudo. Treino às 6h, antes do expediente.', playlist: pl('Ferro às 6h', 'Lucas Rocha'),
+      lifts: { 'Supino reto': [85, 2.5], 'Agachamento livre': [110, 5], 'Levantamento terra': [130, 5] },
+      tracks: [{ name: 'Peso Morto', artist: 'Aço Líquido' }, { name: 'Última Repetição', artist: 'Vão Livre' }, { name: 'Barra Carregada', artist: 'Oficina 9' }] },
+    { tag: 'bia#3306', name: 'Bia Albuquerque', focus: 'Hipertrofia', color: '#A855F7', seed: 37, cardio: 22,
+      bio: 'Volume alto, descanso curto. Leg press é o meu esporte.', playlist: pl('Sem pausa', 'Bia Albuquerque'),
+      lifts: { 'Supino reto': [47.5, 2.5], 'Leg press': [190, 10], 'Rosca direta': [20, 2.5] },
+      tracks: [{ name: 'Série Final', artist: 'Coral de Máquinas' }, { name: 'Descanso 60', artist: 'Meia Carga' }, { name: 'Congestão', artist: 'Veia Larga' }] }
+  ];
+  let demoCache = null, selfCache = null;
+  function demoPublic() {
+    if (!demoCache) {
+      demoCache = DEMO_USERS.map((u) => {
+        const d = demoData(u.seed, u.lifts, u.cardio), ix = demoIndex(d.workouts);
+        return { tag: u.tag, name: u.name, bio: u.bio, focus: u.focus, color: u.color, avatar: null, playlist: u.playlist,
+          top_tracks: u.tracks.map((t) => ({ ...t, color: u.color, cover: null, url: null })), lifts: ix.lifts, history: ix.history,
+          cardio: d.cardio, dates: d.workouts.map((w) => w.date), workouts: d.workouts };
+      });
+    }
+    return demoCache;
+  }
+  // Histórico de exemplo para "você", usado só no modo demonstração quando não há dados locais.
+  function demoSelf() {
+    if (!selfCache) {
+      const d = demoData(7, { 'Supino reto': [72.5, 2.5], 'Agachamento livre': [95, 5], 'Remada curvada': [62.5, 2.5] }, 24);
+      selfCache = { history: demoIndex(d.workouts).history, cardio: d.cardio };
+    }
+    return selfCache;
+  }
+  const demoBrief = (p) => ({ tag: p.tag, name: p.name, focus: p.focus, color: p.color });
+  const demoListSocial = async () => ({ friends: demoPublic().map(demoBrief), incoming: [], outgoing: [] });
+  async function demoSearch(raw) {
+    const tag = String(raw || '').trim();
+    if (!TAG_RE.test(tag)) return { error: 'format' };
+    const p = demoPublic().find((x) => x.tag === tag.toLowerCase());
+    return p ? { user: demoBrief(p), status: 'friend' } : { user: null };
+  }
+  const demoProfile = async (tag) => demoPublic().find((x) => x.tag === String(tag).toLowerCase()) || null;
+  async function demoFeed() {
+    const items = [];
+    demoPublic().forEach((p) => p.workouts.forEach((w) => {
+      const exercises = w.exercises.map((e) => ({ name: e.name, sets: e.sets.length, best: e.sets.reduce((a, s) => (s.kg > a.kg ? s : a)), volume: e.sets.reduce((a, s) => a + s.kg * s.reps, 0) }));
+      items.push({ tag: p.tag, name: p.name, color: p.color, avatar: null, date: w.date, exercises, volume: Math.round(exercises.reduce((a, e) => a + e.volume, 0)) });
+    }));
+    return items.sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 30);
+  }
+  const enterDemo = () => { demo = true; };
+  const exitDemo = () => { demo = false; };
+  const isDemo = () => demo;
+
   async function listSocial() {
+    if (demo) return demoListSocial();
     if (needAuth()) return { error: 'auth' };
     const rel = await relations();
     if (!rel) return { error: 'network' };
@@ -355,6 +478,7 @@ const BunkerAPI = (() => {
     return { friends: m(rel.friends), incoming: m(rel.incoming), outgoing: m(rel.outgoing) };
   }
   async function searchUser(raw) {
+    if (demo) return demoSearch(raw);
     if (needAuth()) return { error: 'auth' };
     const tag = String(raw || '').trim();
     if (!TAG_RE.test(tag)) return { error: 'format' };
@@ -369,6 +493,7 @@ const BunkerAPI = (() => {
     return { user, status };
   }
   async function sendRequest(tag) {
+    if (demo) return { ok: true };
     if (needAuth()) return { error: 'auth' };
     const hit = await resolveTag(tag);
     if (!hit || hit.id === auth.uid) return { error: 'invalid' };
@@ -379,6 +504,7 @@ const BunkerAPI = (() => {
     return r.ok ? { ok: true } : { error: 'invalid' };
   }
   async function respond(tag, accept) {
+    if (demo) return { ok: true };
     if (needAuth()) return { error: 'auth' };
     const hit = await resolveTag(tag);
     if (!hit) return { error: 'invalid' };
@@ -387,6 +513,7 @@ const BunkerAPI = (() => {
     return r.ok ? { ok: true } : { error: 'invalid' };
   }
   async function removeFriend(tag) {
+    if (demo) return { ok: true };
     if (needAuth()) return { error: 'auth' };
     const hit = await resolveTag(tag);
     if (!hit) return { error: 'invalid' };
@@ -395,6 +522,7 @@ const BunkerAPI = (() => {
     return r.ok ? { ok: true } : { error: 'invalid' };
   }
   async function getPublicProfile(tag) {
+    if (demo) return demoProfile(tag);
     if (needAuth()) return null;
     const hit = await resolveTag(tag);
     if (!hit) return null;
@@ -403,6 +531,7 @@ const BunkerAPI = (() => {
     return (await buildPublic([hit.id]))[0] || null;
   }
   async function friendProfiles() {
+    if (demo) return demoPublic();
     if (needAuth()) return [];
     const rel = await relations();
     if (!rel || !rel.friends.length) return [];
@@ -411,6 +540,7 @@ const BunkerAPI = (() => {
 
   // Últimos treinos concluídos pelos amigos aceitos (RLS garante que só amigos são retornados).
   async function friendFeed() {
+    if (demo) return demoFeed();
     if (needAuth()) return [];
     const rel = await relations();
     if (!rel || !rel.friends.length) return [];
@@ -437,6 +567,6 @@ const BunkerAPI = (() => {
   return Object.freeze({
     init, getSession, signInEmail, signInGoogle, signOut,
     parseSpotifyUrl, fetchOEmbed, spotifyConnect, spotifyCallback, spotifyTopTracks,
-    listSocial, searchUser, sendRequest, respond, removeFriend, getPublicProfile, friendProfiles, friendFeed, getSyncToken
+    listSocial, searchUser, sendRequest, respond, removeFriend, getPublicProfile, friendProfiles, friendFeed, enterDemo, exitDemo, isDemo, demoSelf, getSyncToken
   });
 })();

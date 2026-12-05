@@ -81,5 +81,60 @@ const BunkerRank = (() => {
     return Object.freeze({ streak, thisWeek });
   }
 
-  return Object.freeze({ MAX_KG, MAX_REPS, STREAK_MIN, est1RM, statsFromSessions, sessionsFor, series, exerciseNames, statsMap, rank, streakInfo });
+
+  /* ---- Análise de desempenho (gráficos) ---- */
+  // Uma sessão = { date, sets: [{kg, reps}] }.
+  function sessionMetrics(sessions) {
+    return sessions.map((s) => {
+      const sets = (s.sets || []).filter(valid);
+      if (!sets.length) return null;
+      const top = sets.reduce((a, x) => (x.kg > a.kg || (x.kg === a.kg && x.reps > a.reps) ? x : a));
+      return { date: s.date, maxKg: top.kg, repsAtMax: top.reps, volume: Math.round(sets.reduce((a, x) => a + x.kg * x.reps, 0)), sets: sets.length, e1rm: Math.round(Math.max(...sets.map((x) => est1RM(x.kg, x.reps))) * 10) / 10 };
+    }).filter(Boolean).sort((a, b) => (a.date < b.date ? -1 : 1));
+  }
+  const delta = (cur, prev) => (prev > 0 ? Math.round(((cur - prev) / prev) * 1000) / 10 : null);
+  function cardioMinutes(r) {
+    const m = (Number(r.completed_rounds) || 0) * (Number(r.work_s) || 0) / 60;
+    return Math.round(Math.min(600, Math.max(0, m)) * 10) / 10;
+  }
+  // Semanas (segunda a domingo), da mais antiga à atual.
+  function weekStarts(weeks, now) {
+    const out = [];
+    let k = weekStart(now || Date.now());
+    for (let i = 0; i < weeks; i++) { out.unshift(k); k = prevWeek(k); }
+    return out;
+  }
+  function weekly(sessions, starts) {
+    const out = starts.map(() => ({ maxKg: null, volume: null, sets: 0 }));
+    sessionMetrics(sessions).forEach((m) => {
+      const i = starts.indexOf(weekStart(new Date(m.date)));
+      if (i < 0) return;
+      const w = out[i];
+      w.maxKg = Math.max(w.maxKg || 0, m.maxKg);
+      w.volume = (w.volume || 0) + m.volume;
+      w.sets += m.sets;
+    });
+    return out;
+  }
+  // cardio: [{ date, minutes }]
+  function cardioWeekly(cardio, starts) {
+    const out = starts.map(() => 0);
+    cardio.forEach((c) => { const i = starts.indexOf(weekStart(new Date(c.date))); if (i >= 0) out[i] += Number(c.minutes) || 0; });
+    return out.map((v) => Math.round(v * 10) / 10);
+  }
+  // Resumo da semana atual: minutos de força (duração dos treinos) x cardio e séries por exercício.
+  function weekSummary(workouts, rounds, now) {
+    const k = weekStart(now || Date.now());
+    const inWeek = (d) => weekStart(new Date(d)) === k;
+    let strength = 0, sets = 0;
+    const by = {};
+    workouts.filter((w) => inWeek(w.date)).forEach((w) => {
+      strength += Math.min(300, (w.duration_s || 0) / 60);
+      (w.exercises || []).forEach((e) => { const n = e.sets.filter(valid).length; sets += n; by[e.name] = (by[e.name] || 0) + n; });
+    });
+    const cardio = rounds.filter((r) => inWeek(r.date)).reduce((a, r) => a + cardioMinutes(r), 0);
+    return Object.freeze({ strength: Math.round(strength), cardio: Math.round(cardio), sets, by });
+  }
+
+  return Object.freeze({ MAX_KG, MAX_REPS, STREAK_MIN, est1RM, statsFromSessions, sessionsFor, series, exerciseNames, statsMap, rank, streakInfo, sessionMetrics, delta, cardioMinutes, weekStarts, weekly, cardioWeekly, weekSummary });
 })();
